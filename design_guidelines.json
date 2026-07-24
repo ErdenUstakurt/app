@@ -1,0 +1,97 @@
+{
+  "theme": "dark",
+  "app_type": "streaming_platform_dashboard",
+  "typography": {
+    "primary_font": "Outfit",
+    "heading_font": "Bebas Neue",
+    "body_font": "Outfit",
+    "scale": {
+      "h1": "text-5xl sm:text-7xl lg:text-8xl tracking-tight leading-none",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight",
+      "h3": "text-xl sm:text-2xl",
+      "body": "text-base text-gray-300",
+      "small": "text-sm text-gray-400 uppercase tracking-widest"
+    },
+    "guidelines": "Use Bebas Neue for huge featured movie titles in the hero section for a cinematic, poster-like impact. Use Outfit for all other headings and body text to maintain modern, geometric legibility. Never use Inter for headings."
+  },
+  "colors": {
+    "background": "#0A0A0A",
+    "surface": "#141414",
+    "surface_hover": "#1F1F1F",
+    "primary": "#F9182A",
+    "primary_hover": "#E50914",
+    "text_primary": "#FFFFFF",
+    "text_secondary": "#A3A3A3",
+    "border": "#262626",
+    "guidelines": "Stick strictly to deep obsidian and charcoal for backgrounds. Avoid pure black (#000000) except in deep shadows. The primary accent is 'Laser Crimson' (#F9182A), used sparingly for primary buttons (like 'Play') and active states. Do not use gradients on buttons; keep them solid or outlined."
+  },
+  "visual_enhancers": {
+    "shadows": {
+      "ambient": "shadow-[0_0_40px_rgba(249,24,42,0.1)]",
+      "card": "shadow-[0_8px_30px_rgba(0,0,0,0.5)]"
+    },
+    "surfaces": {
+      "header": "backdrop-blur-xl bg-[#0A0A0A]/70 border-b border-white/5",
+      "hero_overlay": "bg-gradient-to-t from-[#0A0A0A] via-[#0A0A0A]/40 to-transparent",
+      "card": "bg-[#141414] border border-white/5 rounded-md overflow-hidden"
+    },
+    "guidelines": "Use crystal glassmorphism for the sticky header. The hero image MUST have a bottom-up gradient overlay so the title and buttons are readable. Avoid flat overlays that wash out the image."
+  },
+  "layouts": {
+    "hero": "Full-width, max-h-[80vh] relative container with the featured movie poster spanning the entire background. Content (Title, Description, Buttons) aligned to the bottom-left with generous padding (p-8 md:p-16 lg:p-24).",
+    "catalog_grid": "Use a responsive grid for movie posters: grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 md:gap-6 px-4 md:px-12.",
+    "movie_card": "Vertical aspect ratio (2:3) for posters. On hover, apply a smooth scale-up effect (scale-105) and reveal a play button icon via an absolute overlay.",
+    "details_modal": "Use a large centered Dialog (Shadcn) with a cover image at the top, fading into the dark background where the metadata (cast, genre, rating, description) is displayed.",
+    "spacing": "Generous spacing. Use py-12 to py-24 between different category rows to provide breathing room."
+  },
+  "components": {
+    "buttons": "Pill-shaped or slightly rounded (rounded-md). The 'Play' button should be solid primary color with black or white text (ensure contrast). Secondary buttons (e.g., 'More Info') should be glass-like (bg-white/20 hover:bg-white/30 backdrop-blur-md text-white).",
+    "navigation": "Fixed to the top, z-50. Left: Brand logo ('ErdenFlix' in Bebas Neue, primary color). Middle/Right: Navigation links (Home, TV Shows, Movies, My List) and Search icon, Profile avatar.",
+    "inputs": "Shadcn UI inputs with dark styling: bg-[#141414] border-white/10 text-white focus:border-primary focus:ring-1 focus:ring-primary.",
+    "tabs": "Use for filtering categories (Action, Comedy, Drama). Override Shadcn tab styles to be pill-shaped or simple underlines with high contrast active states."
+  },
+  "motion": {
+    "hover": "Movie cards must scale up slightly (transform scale-105) with a transition-transform duration-300 ease-out.",
+    "page_load": "Fade in hero section and stagger the entrance of movie rows.",
+    "guidelines": "Keep animations smooth and cinematic. Do not use 'transition: all'."
+  },
+  "media": {
+    "image_urls": {
+      "hero_featured": {
+        "url": "https://images.pexels.com/photos/7672879/pexels-photo-7672879.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Sci-fi cinematic space scene for the main hero banner."
+      },
+      "poster_action": {
+        "url": "https://images.pexels.com/photos/35379142/pexels-photo-35379142.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Action car chase poster."
+      },
+      "poster_fantasy": {
+        "url": "https://images.pexels.com/photos/27987438/pexels-photo-27987438.jpeg",
+        "description": "Ethereal misty forest fantasy poster."
+      },
+      "avatar_user": {
+        "url": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzN8MHwxfHNlYXJjaHwxfHxjaW5lbWF0aWMlMjBwb3J0cmFpdCUyMGRyYW1hdGljJTIwbGlnaHRpbmd8ZW58MHx8fHwxNzg0OTAzNTk4fDA&ixlib=rb-4.1.0&q=85",
+        "description": "Cinematic portrait for the user profile avatar."
+      }
+    },
+    "guidelines": "Use these images to populate the initial catalog and hero sections. Apply object-cover and aspect-ratios strictly to ensure uniformity across movie posters."
+  },
+  "accessibility": {
+    "contrast": "Ensure all text over images has sufficient contrast. Use text-shadow or gradient overlays. Primary buttons must have high contrast text (e.g., white text on #F9182A).",
+    "testing": "All interactive elements (Play buttons, Search, Category filters, Movie cards) MUST include data-testid attributes."
+  },
+  "instructions_to_main_agent": {
+    "frameworks": ["React", "Tailwind CSS", "Shadcn UI", "Framer Motion (optional)"],
+    "icons": "Use 'lucide-react' for Play, Plus, Search, User, Info, and Check icons.",
+    "general": [
+      "You MUST NOT apply universal transition. Eg: transition: all.",
+      "You MUST NOT center align the app container. Do not add .App { text-align: center; }.",
+      "Always use modern button styles (rounded-md) with interaction animations.",
+      "NEVER use AI assistant Emoji characters.",
+      "Every interaction needs micro-animations - hover states for movie cards are critical for a Netflix clone.",
+      "Use sonner for toast notifications (e.g., when adding a movie to favorites).",
+      "Do not use transparent header without blur. Use backdrop-blur-xl bg-[#0A0A0A]/70 for the nav bar."
+    ]
+  },
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": "Do not make generic centered layouts. Create depth through layered design elements and gradient overlays over images. Ensure robust implementation of Shadcn components (Dialog for Movie Details, Dropdown for User Profile) customized for the dark cinematic theme."
+}
