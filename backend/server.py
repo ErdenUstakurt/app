@@ -474,6 +474,106 @@ async def match_movie_by_filename(
     
     return {"matched": False, "query": name}
 
+@api_router.get("/admin/episodes/match")
+async def match_episode_by_filename(
+    filename: str = Query(..., description="Filename e.g. 'Breaking Bad S01E01.mp4'"),
+    current_user: dict = Depends(get_current_user)
+):
+    """Try to match a filename to a TV episode: series name + season + episode number."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    import re
+    # Remove extension
+    name = re.sub(r'\.(mp4|mkv|avi|mov|webm|m4v)$', '', filename, flags=re.IGNORECASE)
+    
+    # Try to extract season+episode
+    # Patterns: S01E01, s1e01, 1x01, Season 1 Episode 1
+    season, episode = None, None
+    m = re.search(r'[Ss](\d{1,2})[\s\-\._]*[Ee](\d{1,3})', name)
+    if m:
+        season, episode = int(m.group(1)), int(m.group(2))
+        # Remove S01E01 part from name for series title
+        series_query = name[:m.start()].strip()
+    else:
+        m = re.search(r'(\d{1,2})[xX](\d{1,3})', name)
+        if m:
+            season, episode = int(m.group(1)), int(m.group(2))
+            series_query = name[:m.start()].strip()
+        else:
+            m = re.search(r'[Ss]eason\s*(\d{1,2}).*?[Ee]pisode\s*(\d{1,3})', name, flags=re.IGNORECASE)
+            if m:
+                season, episode = int(m.group(1)), int(m.group(2))
+                series_query = name[:m.start()].strip()
+            else:
+                series_query = name
+    
+    if season is None or episode is None:
+        return {"matched": False, "reason": "Sezon/bölüm bilgisi bulunamadı", "filename": filename}
+    
+    # Clean series title
+    series_query = re.sub(r'\[.*?\]|\(.*?\)', '', series_query)
+    series_query = re.sub(r'[\s\._\-]+(19|20)\d{2}.*$', '', series_query)
+    series_query = re.sub(r'[\s\._\-]+(1080p|720p|480p|2160p|4k|bluray|webrip|hdrip|x264|x265|h264|hevc).*$', '', series_query, flags=re.IGNORECASE)
+    series_query = re.sub(r'[._\-]+', ' ', series_query).strip()
+    series_query = re.sub(r'\s+', ' ', series_query)
+    
+    if len(series_query) < 2:
+        return {"matched": False, "reason": "Dizi adı çok kısa", "filename": filename}
+    
+    # Find series (exact, then article strip, then partial)
+    series = await db.series.find_one(
+        {"title": {"$regex": f"^{re.escape(series_query)}$", "$options": "i"}},
+        {"_id": 0}
+    )
+    
+    if not series:
+        stripped = re.sub(r'^(the|a|an)\s+', '', series_query, flags=re.IGNORECASE).strip()
+        if stripped and stripped.lower() != series_query.lower():
+            series = await db.series.find_one(
+                {"title": {"$regex": f"^{re.escape(stripped)}$", "$options": "i"}},
+                {"_id": 0}
+            )
+    
+    if not series:
+        candidates = await db.series.find(
+            {"title": {"$regex": re.escape(series_query), "$options": "i"}},
+            {"_id": 0}
+        ).limit(1).to_list(1)
+        if candidates:
+            series = candidates[0]
+    
+    if not series:
+        return {"matched": False, "reason": f"Dizi bulunamadı: '{series_query}'", "filename": filename, "season": season, "episode": episode}
+    
+    # Find the specific episode
+    ep = await db.episodes.find_one({
+        "series_id": series["id"],
+        "season_number": season,
+        "episode_number": episode
+    }, {"_id": 0})
+    
+    if not ep:
+        return {
+            "matched": False,
+            "reason": f"'{series['title']}' S{season}E{episode} bölümü bulunamadı",
+            "series_title": series["title"],
+            "season": season,
+            "episode": episode
+        }
+    
+    return {
+        "matched": True,
+        "episode_id": ep["id"],
+        "series_title": series["title"],
+        "series_id": series["id"],
+        "season_number": season,
+        "episode_number": episode,
+        "episode_title": ep.get("title"),
+        "already_uploaded": bool(ep.get("video_path")),
+        "series_query": series_query
+    }
+
 @api_router.get("/movies/{movie_id}/stream")
 async def stream_movie(
     movie_id: str,

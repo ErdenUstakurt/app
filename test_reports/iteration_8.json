@@ -1,0 +1,28 @@
+{
+  "summary": "Verified TWO new features: (1) Episode Bulk Uploader backend GET /api/admin/episodes/match and its admin UI. (2) HoverCard hover-preview trailer in MovieRow. BACKEND (8/8 pytest pass, /app/backend/tests/test_episode_match.py): Auth gating verified (no auth -> 401/403, regular user -> 403, admin -> 200). Filename parsing: 'Breaking Bad S01E01.mp4' -> matched, series_title='Breaking Bad', season=1, episode=1, episode_title present, series_id/episode_id/already_uploaded returned. 'Better.Call.Saul.S02E03.1080p.mp4' -> matched Better Call Saul S2E3 and '1080p' properly stripped from series_query. 'Friends.1x05.mkv' -> S1E5 parsed via 1x05 pattern; Friends is not in DB so returned matched=false with reason 'Dizi bulunamadı: ...'. 'Lost Season 3 Episode 5.mp4' -> Season/Episode verbose pattern parsed (S3E5). 'SomeRandomVideo.mp4' -> matched=false reason='Sezon/bölüm bilgisi bulunamadı'. Response shape validated with all required keys. FRONTEND (Playwright, logged in as admin): (a) HoverCard trailer preview on Home rows — hovered first row-item, waited 2s (>1.5s), iframe rendered with src including youtube.com/embed/{key}?autoplay=1&mute=1&controls=0&loop=1&playlist={key}&modestbranding=1&rel=0&iv_load_policy=3. After mouse leave iframe removed. Click on row-item still navigates to /movie/{id}. (b) Admin page: [data-testid=episode-bulk-uploader] visible below TmdbImportPanel; file input has multiple=true; after selecting 'Breaking Bad S01E02.mp4' + 'NonExistentShow S05E10.mp4', episode-bulk-items-list shown; episode-bulk-start-button processed items serially: BB S01E02 matched to episode 'Yazı Tura' and Yüklendi; NonExistentShow -> 'Dizi bulunamadı: NonExistentShow' Eşleşmedi (yellow). episode-bulk-clear-button correctly disabled during processing, enabled after — click cleared list and drop area reappeared. UI copy is Turkish and correct. Cleaned up fake BB S01E02 video_path in DB after test.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_episode_match.py",
+    "/app/test_reports/pytest/episode_match_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py match_episode_by_filename: response inconsistency — when series not found returns keys 'season'/'episode'; when matched returns 'season_number'/'episode_number'. Frontend uses match.season_number/episode_number so the unmatched branch's S/E values are effectively hidden. Unify to season_number/episode_number always.",
+    "match_episode_by_filename: partial-match fallback picks the first Mongo hit without ranking (same bug as movie match). E.g. searching 'The Office' when 'The Office (UK)' and 'The Office (US)' both exist would non-deterministically pick one. Consider preferring exact/article-stripped/word-boundary hits.",
+    "MovieRow HoverCard: iframe uses only 'allow=\"autoplay; encrypted-media\"'. Some browsers may block autoplay on cross-origin iframe without prior user gesture — recommend adding 'allowfullscreen' isn't needed but consider 'accelerometer; gyroscope; picture-in-picture' or a fallback poster if iframe fails to load.",
+    "HoverCard: no cleanup of iframe if the component unmounts while showTrailer=true (browser handles it, but consider setShowTrailer(false) in the useEffect cleanup for consistency).",
+    "EpisodeBulkUploader: 'errorCount' label says '{n} eşleşmedi' but also includes STATUS.ERROR (upload failures), so the label undercounts real errors and mislabels upload failures as no-match. Split into two counters.",
+    "EpisodeBulkUploader.handleStart: final toast fires 'Bölüm yükleme işlemi tamamlandı' unconditionally — no summary of success/fail counts (unlike movie BulkUploader). Minor UX gap.",
+    "server.py has grown to 1500+ lines; the admin bulk-match endpoints for movies+episodes duplicate a lot of filename cleaning logic. Extract a shared _clean_media_query(name) helper.",
+    "MovieRow HoverCard fires an outbound YouTube network request on every 1.5s hover — no rate limiting or caching-hint. On dense rows this can be heavy; consider queuing or aborting when user quickly scans."
+  ],
+  "updated_files": ["/app/backend/tests/test_episode_match.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": {"admin": "admin@erdenflix.com / admin123", "user": "test@test.com / test123"},
+  "seed_data_creation": "None. Test uploaded a 500-byte fake mp4 to Breaking Bad S01E02 during Playwright run; video_path was subsequently unset via direct DB update so the episode returns to trailer-only state.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend endpoint: GET /api/admin/episodes/match?filename=X (admin-only). Match patterns supported: S01E01, 1x05, Season 1 Episode 1. Article stripping (The/A/An) applied to series title. Response shape when matched: {matched, episode_id, series_title, series_id, season_number, episode_number, episode_title, already_uploaded, series_query}. Unmatched branch may use 'season'/'episode' (see code-review comment). Frontend selectors: [data-testid=episode-bulk-uploader], episode-drop-area, episode-bulk-file-input, episode-bulk-items-list, episode-bulk-start-button, episode-bulk-clear-button. MovieRow HoverCard: hover 1.5s to show iframe (youtube.com/embed/{trailer_key}?autoplay=1&mute=1&controls=0&loop=1&playlist=...); mouse leave clears it. Movies without trailer_key show no iframe (only static hover overlay). Do NOT run bulk upload against real DB without cleanup.",
+  "rca of the issue": "N/A - new feature verification, no bugs."
+}
