@@ -1482,6 +1482,65 @@ async def tmdb_import_tv(
         "pages": pages
     }
 
+@api_router.post("/admin/cleanup-low-rated")
+async def cleanup_low_rated(
+    min_movie_rating: float = Query(7.0, ge=0, le=10),
+    min_series_rating: float = Query(7.5, ge=0, le=10),
+    current_user: dict = Depends(get_current_user)
+):
+    """Delete movies/series below quality threshold. Manual movies (no tmdb_id) are kept."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    # Delete low-rated movies (only TMDb ones, keep manual entries)
+    movies_before = await db.movies.count_documents({})
+    movie_result = await db.movies.delete_many({
+        "tmdb_id": {"$ne": None},
+        "$or": [
+            {"rating": {"$lt": min_movie_rating}},
+            {"rating": None}
+        ]
+    })
+    movies_after = await db.movies.count_documents({})
+    
+    # Find low-rated series first (need their IDs to delete episodes)
+    low_series = await db.series.find(
+        {
+            "tmdb_id": {"$ne": None},
+            "$or": [
+                {"rating": {"$lt": min_series_rating}},
+                {"rating": None}
+            ]
+        },
+        {"_id": 0, "id": 1}
+    ).to_list(1000)
+    
+    series_ids_to_delete = [s["id"] for s in low_series]
+    
+    # Delete their episodes first
+    episodes_deleted = 0
+    if series_ids_to_delete:
+        ep_result = await db.episodes.delete_many({"series_id": {"$in": series_ids_to_delete}})
+        episodes_deleted = ep_result.deleted_count
+    
+    # Delete the series
+    series_result = await db.series.delete_many({"id": {"$in": series_ids_to_delete}})
+    
+    series_after = await db.series.count_documents({})
+    episodes_after = await db.episodes.count_documents({})
+    
+    return {
+        "message": "Kalitesiz içerikler temizlendi",
+        "movies_deleted": movie_result.deleted_count,
+        "movies_remaining": movies_after,
+        "series_deleted": series_result.deleted_count,
+        "series_remaining": series_after,
+        "episodes_deleted": episodes_deleted,
+        "episodes_remaining": episodes_after,
+        "min_movie_rating": min_movie_rating,
+        "min_series_rating": min_series_rating
+    }
+
 # Include the router in the main app
 app.include_router(api_router)
 
