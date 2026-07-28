@@ -3,6 +3,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import Navbar from '@/components/Navbar';
 import TmdbImportPanel from '@/components/TmdbImportPanel';
+import BulkUploader from '@/components/BulkUploader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -105,6 +106,9 @@ function AdminPage({ user, setUser }) {
 
         {/* TMDb Import Panel */}
         <TmdbImportPanel />
+
+        {/* Bulk Video Uploader */}
+        <BulkUploader />
 
         <h2 className="bebas-font text-3xl text-white mb-6">Manuel Film Ekle</h2>
 

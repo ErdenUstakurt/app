@@ -393,6 +393,87 @@ async def upload_movie_video(
     
     return {"message": "Video uploaded successfully", "path": result["path"]}
 
+@api_router.get("/admin/movies/match")
+async def match_movie_by_filename(
+    filename: str = Query(..., description="Filename e.g. 'The Matrix.mp4'"),
+    current_user: dict = Depends(get_current_user)
+):
+    """Try to match a filename to a movie in the DB by title."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    import re
+    # Remove extension
+    name = re.sub(r'\.(mp4|mkv|avi|mov|webm|m4v)$', '', filename, flags=re.IGNORECASE)
+    # Remove brackets/parens content: [1080p], (2020), etc.
+    name = re.sub(r'\[.*?\]|\(.*?\)', '', name)
+    # Remove year and everything after (e.g., ".1999.BluRay" or " 1999 1080p")
+    name = re.sub(r'[\s\._\-]+(19|20)\d{2}.*$', '', name)
+    # Remove common quality/source suffixes
+    name = re.sub(r'[\s\._\-]+(1080p|720p|480p|2160p|4k|bluray|webrip|hdrip|dvdrip|x264|x265|h264|hevc).*$', '', name, flags=re.IGNORECASE)
+    # Normalize separators
+    name = re.sub(r'[._\-]+', ' ', name).strip()
+    name = re.sub(r'\s+', ' ', name)
+    
+    if len(name) < 2:
+        return {"matched": False, "query": name}
+    
+    # Try exact match first (case-insensitive)
+    exact = await db.movies.find_one(
+        {"title": {"$regex": f"^{re.escape(name)}$", "$options": "i"}},
+        {"_id": 0}
+    )
+    if exact:
+        return {
+            "matched": True,
+            "movie_id": exact["id"],
+            "title": exact["title"],
+            "poster_url": exact.get("poster_url"),
+            "already_uploaded": bool(exact.get("video_path")),
+            "match_type": "exact",
+            "query": name
+        }
+    
+    # Strip leading articles: "The X" -> "X", "A X" -> "X", "An X" -> "X"
+    stripped = re.sub(r'^(the|a|an)\s+', '', name, flags=re.IGNORECASE).strip()
+    if stripped and stripped.lower() != name.lower():
+        exact_stripped = await db.movies.find_one(
+            {"title": {"$regex": f"^{re.escape(stripped)}$", "$options": "i"}},
+            {"_id": 0}
+        )
+        if exact_stripped:
+            return {
+                "matched": True,
+                "movie_id": exact_stripped["id"],
+                "title": exact_stripped["title"],
+                "poster_url": exact_stripped.get("poster_url"),
+                "already_uploaded": bool(exact_stripped.get("video_path")),
+                "match_type": "exact_stripped",
+                "query": name
+            }
+    
+    # Try partial (case-insensitive contains) with either form
+    search_term = stripped or name
+    candidates = await db.movies.find(
+        {"title": {"$regex": re.escape(search_term), "$options": "i"}},
+        {"_id": 0}
+    ).limit(3).to_list(3)
+    
+    if candidates:
+        best = candidates[0]
+        return {
+            "matched": True,
+            "movie_id": best["id"],
+            "title": best["title"],
+            "poster_url": best.get("poster_url"),
+            "already_uploaded": bool(best.get("video_path")),
+            "match_type": "partial",
+            "query": name,
+            "alternates": [{"id": c["id"], "title": c["title"]} for c in candidates[1:]]
+        }
+    
+    return {"matched": False, "query": name}
+
 @api_router.get("/movies/{movie_id}/stream")
 async def stream_movie(
     movie_id: str,

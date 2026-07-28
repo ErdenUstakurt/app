@@ -1,0 +1,27 @@
+{
+  "summary": "Verified new Bulk MP4 Uploader (frontend BulkUploader + backend GET /api/admin/movies/match). BACKEND (11/11 pytest pass, /app/backend/tests/test_bulk_match.py): (1) Auth gating: no-auth returns 401/403, regular user returns 403, admin returns 200. (2) Match algorithm: 'Inception.mp4' -> exact match Inception. 'The.Matrix.1999.1080p.BluRay.mp4' -> query cleaned to 'The Matrix', matched 'Matrix' via article-stripping (exact_stripped). 'Joker (2019).mp4' -> parentheses removed, matched 'Joker'. 'Inception 2010 4K.mp4' -> year+quality stripped, matched Inception. 'NonExistentMovie123XYZ.mp4' -> matched=false. Short query 'A.mp4' -> matched=false. Turkish 'Kara Şövalye.mp4' -> matched (Turkish translation present in DB). Response shape validated: {matched, movie_id, title, poster_url, already_uploaded (bool), match_type, query}. FRONTEND (Playwright UI, logged in admin@erdenflix.com): bulk-uploader section renders in AdminPage below TmdbImportPanel and above 'Manuel Film Ekle'. bulk-drop-area + bulk-file-input visible when empty. Selected 3 tiny mock MP4 files -> bulk-items-list appeared with bulk-item-{filename} for each. Click bulk-start-button processed serially: Inception.mp4 -> 'Eşleştiriliyor' -> 'Eşleşti (Inception)' -> 'Yükleniyor' -> 'Yüklendi' (green ✓). The.Matrix.1999.1080p.BluRay.mp4 -> matched to 'Matrix' (article strip) -> 'Yüklendi'. NonExistentMovie123XYZ.mp4 -> 'Film bulunamadı' (yellow), no upload attempted. Summary row 'X yüklendi Y eşleşmedi' displayed. bulk-clear-button enabled after processing (correctly disabled during). No console errors. UI copy is Turkish and consistent with app.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_bulk_match.py",
+    "/app/test_reports/pytest/bulk_match_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Filename regex in match_movie_by_filename strips '(19|20)\\d{2}' but a title like 'Blade Runner 2049' would be incorrectly truncated to 'Blade Runner'. Consider only stripping year if followed by quality/source/extension tokens, not for standalone years that are part of the title.",
+    "Partial match returns the first Mongo result without any ranking. For a query like 'Man' many movies contain 'Man' (Iron Man, Spider-Man, Rain Man...). Consider scoring by title length proximity / word boundary / anchored-start regex to avoid false positives.",
+    "BulkUploader.js: handleStart's success/failure toasts read from stale `items` closure — after all processItem calls resolve, `items` in scope is still the pre-processing snapshot. Use a functional reducer or capture from setItems callback. Currently 'X yüklendi' toast may under-count.",
+    "processItem uploads MP4 via axios FormData without server-side size or content-type re-validation. Any 400/500 during upload marks whole item ERROR but doesn't distinguish network vs storage failures — UX shows generic message; consider surfacing storage service errors more clearly.",
+    "server.py continues to grow (~1400 lines); admin routes (tmdb import, bulk match, prefetch-trailers) should be split into an admin router module. Repeated 403 admin-check pattern could be a Depends dependency.",
+    "match endpoint runs sync `requests` was not used, but Mongo call is fine. However, exact regex uses re.escape on user-supplied filename — good, no ReDoS risk from user input reaching regex.",
+    "BulkUploader has no per-item cancel/remove control — once files are added, the only way to drop a single bad file is to Clear All (only enabled when not processing). Add a per-row X button."
+  ],
+  "updated_files": ["/app/backend/tests/test_bulk_match.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": {"admin": "admin@erdenflix.com / admin123", "user": "test@test.com / test123"},
+  "seed_data_creation": "None. Reused existing TMDb-imported movies. Test uploaded 2 tiny (200 byte) fake MP4 blobs for Inception and Matrix during Playwright run; video_path fields were unset afterward via a direct DB update to keep those movies in trailer-only state.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Bulk MP4 Uploader is fully wired. Backend: GET /api/admin/movies/match?filename=X (admin-only). Frontend selectors: [data-testid=bulk-uploader], bulk-drop-area, bulk-file-input, bulk-items-list, bulk-item-{filename}, bulk-start-button, bulk-clear-button. Match algorithm handles: extension strip, ()/[] strip, year+trailing strip, quality/source strip, dot/underscore/dash -> space, exact regex match, 'The/A/An' article stripping, partial contains fallback. Response shape verified. Do NOT run the Playwright bulk upload against real DB without cleanup — it will populate video_path with fake bytes on any matched movie.",
+  "rca of the issue": "N/A - new feature verification, no bug."
+}
