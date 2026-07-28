@@ -19,7 +19,7 @@ function MovieCard({ movie, onClick }) {
       />
       
       {/* Hover Overlay */}
-      <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col items-center justify-center p-4 pointer-events-none">
         <div className="w-12 h-12 bg-[#F9182A] rounded-full flex items-center justify-center mb-3">
           <Play size={24} fill="white" className="text-white" />
         </div>
