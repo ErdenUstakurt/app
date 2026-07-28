@@ -2,6 +2,7 @@ import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import Navbar from '@/components/Navbar';
+import TmdbImportPanel from '@/components/TmdbImportPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -99,8 +100,13 @@ function AdminPage({ user, setUser }) {
       
       <div className="px-4 md:px-12 py-24 max-w-4xl mx-auto">
         <h1 className="bebas-font text-4xl sm:text-5xl text-white mb-8" data-testid="admin-title">
-          Film Ekle
+          Admin Panel
         </h1>
+
+        {/* TMDb Import Panel */}
+        <TmdbImportPanel />
+
+        <h2 className="bebas-font text-3xl text-white mb-6">Manuel Film Ekle</h2>
 
         <div className="bg-[#141414] border border-white/5 rounded-md p-8">
           <form onSubmit={handleSubmit} className="space-y-6" data-testid="admin-form">
@@ -233,7 +239,7 @@ function AdminPage({ user, setUser }) {
             </div>
 
             <div>
-              <Label htmlFor="video" className="text-gray-300">Video Dosyası *</Label>
+              <Label htmlFor="video" className="text-gray-300">Video Dosyası (Opsiyonel)</Label>
               <div className="mt-2 flex items-center gap-4">
                 <label
                   htmlFor="video"
@@ -262,7 +268,7 @@ function AdminPage({ user, setUser }) {
 
             <Button
               type="submit"
-              disabled={uploading || !formData.title || !videoFile}
+              disabled={uploading || !formData.title}
               className="w-full bg-[#F9182A] hover:bg-[#E50914] text-white font-semibold rounded-md h-12"
               data-testid="admin-submit-button"
             >

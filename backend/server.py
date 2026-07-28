@@ -499,6 +499,171 @@ async def create_admin():
     await db.users.insert_one(admin_doc)
     return {"message": "Admin created", "email": "admin@erdenflix.com", "password": "admin123"}
 
+# ============ TMDb Import (Admin only) ============
+# Turkish genre mapping
+GENRE_TR_MAP = {
+    28: "Aksiyon", 12: "Macera", 16: "Animasyon", 35: "Komedi",
+    80: "Suç", 99: "Belgesel", 18: "Dram", 10751: "Aile",
+    14: "Fantezi", 36: "Tarih", 27: "Korku", 10402: "Müzik",
+    9648: "Gizem", 10749: "Romantik", 878: "Bilim Kurgu",
+    10770: "TV Filmi", 53: "Gerilim", 10752: "Savaş", 37: "Western"
+}
+
+def _translate_genres(genre_ids_or_objects):
+    """Handle both genre_ids (list of ints) and genres (list of {id, name})"""
+    if not genre_ids_or_objects:
+        return []
+    result = []
+    for g in genre_ids_or_objects:
+        if isinstance(g, dict):
+            gid = g.get("id")
+        else:
+            gid = g
+        tr_name = GENRE_TR_MAP.get(gid)
+        if tr_name:
+            result.append(tr_name)
+    return result
+
+async def _import_tmdb_movies(results):
+    """Import list of TMDb movie results into DB. Skip duplicates by tmdb_id."""
+    imported = 0
+    skipped = 0
+    for item in results:
+        tmdb_id = item.get("id")
+        if not tmdb_id:
+            continue
+        
+        # Skip if already exists
+        existing = await db.movies.find_one({"tmdb_id": tmdb_id}, {"_id": 0})
+        if existing:
+            skipped += 1
+            continue
+        
+        genres = _translate_genres(item.get("genre_ids") or item.get("genres", []))
+        
+        movie_doc = {
+            "id": str(uuid.uuid4()),
+            "title": item.get("title") or item.get("name") or "Unknown",
+            "tmdb_id": tmdb_id,
+            "overview": item.get("overview") or "",
+            "genres": genres,
+            "release_date": item.get("release_date") or item.get("first_air_date"),
+            "rating": item.get("vote_average"),
+            "duration": item.get("runtime"),
+            "cast": [],
+            "poster_url": get_image_url(item.get("poster_path"), "w500"),
+            "backdrop_url": get_image_url(item.get("backdrop_path"), "w1280"),
+            "video_path": None,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        
+        await db.movies.insert_one(movie_doc)
+        imported += 1
+    
+    return imported, skipped
+
+@api_router.post("/admin/tmdb/import")
+async def tmdb_import(
+    category: str = Query("popular", description="popular, top_rated, now_playing, upcoming, trending"),
+    pages: int = Query(1, ge=1, le=50, description="Number of pages to import (20 movies per page)"),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    if not TMDB_API_KEY:
+        raise HTTPException(
+            status_code=400,
+            detail="TMDb API key gerekli. Lütfen backend/.env dosyasına TMDB_API_KEY ekleyin. Ücretsiz key almak için: https://www.themoviedb.org/settings/api"
+        )
+    
+    valid_categories = ["popular", "top_rated", "now_playing", "upcoming", "trending"]
+    if category not in valid_categories:
+        raise HTTPException(status_code=400, detail=f"Kategori şunlardan biri olmalı: {valid_categories}")
+    
+    total_imported = 0
+    total_skipped = 0
+    
+    for page in range(1, pages + 1):
+        if category == "trending":
+            data = tmdb_request("/trending/movie/week", {"page": page, "language": "tr-TR"})
+        else:
+            data = tmdb_request(f"/movie/{category}", {"page": page, "language": "tr-TR"})
+        
+        if not data:
+            break
+        
+        results = data.get("results", [])
+        if not results:
+            break
+        
+        imported, skipped = await _import_tmdb_movies(results)
+        total_imported += imported
+        total_skipped += skipped
+    
+    return {
+        "message": f"İçe aktarma tamamlandı",
+        "imported": total_imported,
+        "skipped_duplicates": total_skipped,
+        "category": category,
+        "pages": pages
+    }
+
+@api_router.post("/admin/tmdb/import-by-genre")
+async def tmdb_import_by_genre(
+    genre_id: int = Query(..., description="TMDb genre ID"),
+    pages: int = Query(1, ge=1, le=50),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    if not TMDB_API_KEY:
+        raise HTTPException(status_code=400, detail="TMDb API key gerekli")
+    
+    total_imported = 0
+    total_skipped = 0
+    
+    for page in range(1, pages + 1):
+        data = tmdb_request("/discover/movie", {
+            "with_genres": genre_id,
+            "sort_by": "popularity.desc",
+            "page": page,
+            "language": "tr-TR"
+        })
+        
+        if not data:
+            break
+        
+        results = data.get("results", [])
+        if not results:
+            break
+        
+        imported, skipped = await _import_tmdb_movies(results)
+        total_imported += imported
+        total_skipped += skipped
+    
+    return {
+        "message": "İçe aktarma tamamlandı",
+        "imported": total_imported,
+        "skipped_duplicates": total_skipped,
+        "genre_id": genre_id
+    }
+
+@api_router.get("/admin/tmdb/status")
+async def tmdb_status(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    total_movies = await db.movies.count_documents({})
+    tmdb_movies = await db.movies.count_documents({"tmdb_id": {"$ne": None}})
+    
+    return {
+        "tmdb_configured": bool(TMDB_API_KEY),
+        "total_movies": total_movies,
+        "tmdb_imported": tmdb_movies
+    }
+
 # Include the router in the main app
 app.include_router(api_router)
 
