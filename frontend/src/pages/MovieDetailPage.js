@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { Play, Heart, X, ArrowLeft } from 'lucide-react';
+import { Play, Heart, X, ArrowLeft, Youtube } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import Navbar from '@/components/Navbar';
 
@@ -15,6 +15,9 @@ function MovieDetailPage({ user }) {
   const [movie, setMovie] = useState(null);
   const [loading, setLoading] = useState(true);
   const [playing, setPlaying] = useState(false);
+  const [playingTrailer, setPlayingTrailer] = useState(false);
+  const [trailerKey, setTrailerKey] = useState(null);
+  const [loadingTrailer, setLoadingTrailer] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
 
   useEffect(() => {
@@ -70,6 +73,38 @@ function MovieDetailPage({ user }) {
     }
   };
 
+  const handlePlayTrailer = async () => {
+    // If we already have the key (from db or previous fetch), just open modal
+    if (trailerKey) {
+      setPlayingTrailer(true);
+      return;
+    }
+    setLoadingTrailer(true);
+    try {
+      const token = localStorage.getItem('token');
+      const response = await axios.get(`${API}/movies/${id}/trailer`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (response.data.trailer_key) {
+        setTrailerKey(response.data.trailer_key);
+        setPlayingTrailer(true);
+      } else {
+        toast.error('Bu film için fragman bulunamadı');
+      }
+    } catch (error) {
+      toast.error('Fragman yüklenemedi');
+    } finally {
+      setLoadingTrailer(false);
+    }
+  };
+
+  // Prefetch trailer_key when movie loads
+  useEffect(() => {
+    if (movie?.trailer_key) {
+      setTrailerKey(movie.trailer_key);
+    }
+  }, [movie]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center">
@@ -82,8 +117,32 @@ function MovieDetailPage({ user }) {
 
   return (
     <div className="min-h-screen bg-[#0A0A0A]" data-testid="movie-detail-page">
-      {!playing && <Navbar user={user} />}
-      
+      {!playing && !playingTrailer && <Navbar user={user} />}
+
+      {/* Trailer Modal (YouTube iframe) */}
+      {playingTrailer && trailerKey && (
+        <div className="fixed inset-0 bg-black z-50 flex items-center justify-center" data-testid="trailer-modal">
+          <button
+            onClick={() => setPlayingTrailer(false)}
+            className="absolute top-4 right-4 z-50 bg-black/50 hover:bg-black/70 p-3 rounded-full transition-colors"
+            data-testid="close-trailer-button"
+          >
+            <X size={24} className="text-white" />
+          </button>
+          <div className="w-full h-full max-w-6xl max-h-[80vh] px-4">
+            <iframe
+              className="w-full h-full rounded-md"
+              src={`https://www.youtube.com/embed/${trailerKey}?autoplay=1&rel=0`}
+              title="Fragman"
+              frameBorder="0"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              data-testid="trailer-iframe"
+            />
+          </div>
+        </div>
+      )}
+
       {playing && movie.video_path ? (
         <div className="fixed inset-0 bg-black z-50">
           <button
@@ -150,25 +209,29 @@ function MovieDetailPage({ user }) {
               </p>
 
               <div className="flex flex-wrap gap-4">
-                {movie.video_path ? (
+                {movie.video_path && (
                   <Button
                     onClick={() => setPlaying(true)}
                     className="bg-[#F9182A] hover:bg-[#E50914] text-white px-8 py-6 text-lg font-semibold rounded-md"
                     data-testid="play-button"
                   >
                     <Play size={24} className="mr-2" fill="white" />
-                    İzle
-                  </Button>
-                ) : (
-                  <Button
-                    disabled
-                    className="bg-gray-600 text-white px-8 py-6 text-lg font-semibold rounded-md opacity-50 cursor-not-allowed"
-                    data-testid="play-button-disabled"
-                  >
-                    Video Mevcut Değil
+                    Filmi İzle
                   </Button>
                 )}
-                
+
+                <Button
+                  onClick={handlePlayTrailer}
+                  disabled={loadingTrailer}
+                  className={movie.video_path
+                    ? "bg-white/20 hover:bg-white/30 backdrop-blur-md text-white px-8 py-6 text-lg font-semibold rounded-md"
+                    : "bg-[#F9182A] hover:bg-[#E50914] text-white px-8 py-6 text-lg font-semibold rounded-md"}
+                  data-testid="trailer-button"
+                >
+                  <Youtube size={24} className="mr-2" />
+                  {loadingTrailer ? 'Yükleniyor...' : 'Fragmanı İzle'}
+                </Button>
+
                 <Button
                   onClick={toggleFavorite}
                   className="bg-white/20 hover:bg-white/30 backdrop-blur-md text-white px-8 py-6 text-lg font-semibold rounded-md"
@@ -178,6 +241,12 @@ function MovieDetailPage({ user }) {
                   {isFavorite ? 'Favorilerden Çıkar' : 'Favorilere Ekle'}
                 </Button>
               </div>
+
+              {!movie.video_path && (
+                <p className="text-sm text-gray-400 mt-4 max-w-2xl" data-testid="no-video-info">
+                  <span className="text-[#F9182A]">ℹ</span> Bu film için tam sürüm henüz yüklenmedi. Şu an fragmanını izleyebilirsiniz. Tam filmi izlemek için admin panelinden MP4 dosyası yüklenmesi gerekir.
+                </p>
+              )}
             </div>
           </div>
 

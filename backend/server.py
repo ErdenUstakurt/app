@@ -161,6 +161,7 @@ class MovieResponse(BaseModel):
     poster_url: Optional[str] = None
     backdrop_url: Optional[str] = None
     video_path: Optional[str] = None
+    trailer_key: Optional[str] = None
     is_favorite: bool = False
     created_at: str
 
@@ -407,6 +408,106 @@ async def stream_movie(
     except Exception as e:
         logger.error(f"Error streaming movie: {e}")
         raise HTTPException(status_code=500, detail="Error streaming movie")
+
+@api_router.get("/movies/{movie_id}/trailer")
+async def get_movie_trailer(
+    movie_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get YouTube trailer key for a movie from TMDb."""
+    movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    
+    # Check cache
+    if movie.get("trailer_key"):
+        return {"trailer_key": movie["trailer_key"], "source": "cache"}
+    
+    tmdb_id = movie.get("tmdb_id")
+    if not tmdb_id or not TMDB_API_KEY:
+        return {"trailer_key": None}
+    
+    # Try Turkish first, then English
+    for lang in ["tr-TR", "en-US"]:
+        data = tmdb_request(f"/movie/{tmdb_id}/videos", {"language": lang})
+        if not data:
+            continue
+        
+        results = data.get("results", [])
+        # Priority: official trailer > any trailer > teaser
+        trailer_key = None
+        for v in results:
+            if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
+                trailer_key = v.get("key")
+                break
+        if not trailer_key:
+            for v in results:
+                if v.get("type") == "Trailer" and v.get("site") == "YouTube":
+                    trailer_key = v.get("key")
+                    break
+        if not trailer_key:
+            for v in results:
+                if v.get("type") == "Teaser" and v.get("site") == "YouTube":
+                    trailer_key = v.get("key")
+                    break
+        
+        if trailer_key:
+            # Cache in DB
+            await db.movies.update_one(
+                {"id": movie_id},
+                {"$set": {"trailer_key": trailer_key}}
+            )
+            return {"trailer_key": trailer_key, "source": "tmdb"}
+    
+    return {"trailer_key": None}
+
+@api_router.get("/series/{series_id}/trailer")
+async def get_series_trailer(
+    series_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get YouTube trailer key for a series from TMDb."""
+    series = await db.series.find_one({"id": series_id}, {"_id": 0})
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    
+    if series.get("trailer_key"):
+        return {"trailer_key": series["trailer_key"], "source": "cache"}
+    
+    tmdb_id = series.get("tmdb_id")
+    if not tmdb_id or not TMDB_API_KEY:
+        return {"trailer_key": None}
+    
+    for lang in ["tr-TR", "en-US"]:
+        data = tmdb_request(f"/tv/{tmdb_id}/videos", {"language": lang})
+        if not data:
+            continue
+        
+        results = data.get("results", [])
+        trailer_key = None
+        for v in results:
+            if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
+                trailer_key = v.get("key")
+                break
+        if not trailer_key:
+            for v in results:
+                if v.get("type") == "Trailer" and v.get("site") == "YouTube":
+                    trailer_key = v.get("key")
+                    break
+        if not trailer_key:
+            for v in results:
+                if v.get("type") == "Teaser" and v.get("site") == "YouTube":
+                    trailer_key = v.get("key")
+                    break
+        
+        if trailer_key:
+            await db.series.update_one(
+                {"id": series_id},
+                {"$set": {"trailer_key": trailer_key}}
+            )
+            return {"trailer_key": trailer_key, "source": "tmdb"}
+    
+    return {"trailer_key": None}
 
 # ============ Favorites Routes ============
 @api_router.post("/movies/{movie_id}/favorite")
