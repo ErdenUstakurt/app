@@ -8,6 +8,8 @@ import MovieDetailPage from '@/pages/MovieDetailPage';
 import FavoritesPage from '@/pages/FavoritesPage';
 import WatchHistoryPage from '@/pages/WatchHistoryPage';
 import AdminPage from '@/pages/AdminPage';
+import SeriesPage from '@/pages/SeriesPage';
+import SeriesDetailPage from '@/pages/SeriesDetailPage';
 import { Toaster } from 'sonner';
 
 function App() {
@@ -41,6 +43,8 @@ function App() {
           <Route path="/register" element={<RegisterPage setUser={setUser} />} />
           <Route path="/" element={<ProtectedRoute><HomePage user={user} setUser={setUser} /></ProtectedRoute>} />
           <Route path="/movie/:id" element={<ProtectedRoute><MovieDetailPage user={user} /></ProtectedRoute>} />
+          <Route path="/series" element={<ProtectedRoute><SeriesPage user={user} setUser={setUser} /></ProtectedRoute>} />
+          <Route path="/series/:id" element={<ProtectedRoute><SeriesDetailPage user={user} /></ProtectedRoute>} />
           <Route path="/favorites" element={<ProtectedRoute><FavoritesPage user={user} setUser={setUser} /></ProtectedRoute>} />
           <Route path="/history" element={<ProtectedRoute><WatchHistoryPage user={user} setUser={setUser} /></ProtectedRoute>} />
           <Route path="/admin" element={<AdminRoute><AdminPage user={user} setUser={setUser} /></AdminRoute>} />

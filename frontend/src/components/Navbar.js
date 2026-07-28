@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { Home, Heart, History, Settings, LogOut, Film } from 'lucide-react';
+import { Home, Heart, History, Settings, LogOut, Film, Tv } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,7 +33,16 @@ function Navbar({ user, setUser }) {
               data-testid="navbar-home"
             >
               <Home size={20} />
-              <span>Ana Sayfa</span>
+              <span>Filmler</span>
+            </Link>
+
+            <Link
+              to="/series"
+              className="hidden md:flex items-center gap-2 text-gray-300 hover:text-white transition-colors"
+              data-testid="navbar-series"
+            >
+              <Tv size={20} />
+              <span>Diziler</span>
             </Link>
 
             <Link
@@ -85,7 +94,15 @@ function Navbar({ user, setUser }) {
                     data-testid="dropdown-home"
                   >
                     <Home size={16} className="mr-2" />
-                    Ana Sayfa
+                    Filmler
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => navigate('/series')}
+                    className="hover:bg-[#1F1F1F] cursor-pointer"
+                    data-testid="dropdown-series"
+                  >
+                    <Tv size={16} className="mr-2" />
+                    Diziler
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => navigate('/favorites')}

@@ -1,0 +1,28 @@
+{
+  "summary": "Tested TV Series feature end-to-end. 12/12 backend pytest tests pass (series list, detail, sorted episodes, favorite add/remove, admin-only tv import, invalid category, status endpoint returns series/episodes counts, movies regression). Frontend flow verified: Navbar 'Diziler' link (Tv icon) visible, /series lists 54 series (>=40), search & genre filter work, click navigates to /series/{id}, detail page shows hero + title + overview, 29 season options via SelectMenu, episodes rendered with still image + title + air_date + runtime, 'Video Yok' badge shown for episodes without video, favorite toggle works, back button returns to list, home page still shows 426 movies. Admin panel shows TV Dizisi Ice Aktar section with Kategori / Sayfa / Bölümler selects and 'Dizi Aktar' (data-testid=import-tv-button).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_series.py",
+    "/app/test_reports/pytest/series_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1022 lines - split threshold exceeded. Recommend splitting into routers/modules (auth.py, movies.py, series.py, tmdb_import.py, admin.py) for maintainability.",
+    "GET /api/series uses .to_list(2000) and GET /api/episodes uses .to_list(5000) - both will silently truncate once catalog grows. Add pagination.",
+    "_import_tmdb_series fetches season details synchronously (requests.get inside async endpoint) which blocks the event loop; combined with sleeps this ties up the worker. Consider httpx.AsyncClient (httpx already imported but unused).",
+    "Episode creation has no uniqueness constraint on (series_id, season_number, episode_number); running tv import twice for the same series would duplicate episodes (currently protected only because series is skipped as duplicate).",
+    "get_series_list does not accept language/sort/limit params - all series returned at once; UI reasked but no server-side pagination.",
+    "SeriesPage.js hard-codes 8 Turkish genres; better to fetch distinct genres from backend to avoid drift with TV_GENRE_TR_MAP.",
+    "SeriesDetailPage.js: <video> element uses src via <source> but if the stream endpoint returns 404 (Video Yok), the play button is hidden which is correct; however when video_path is present the Content-Range headers are not supported by /api/episodes/{id}/stream (whole file loaded into memory), which will OOM for large episodes - use StreamingResponse with byte-range.",
+    "Same OOM risk applies to /api/movies/{id}/stream."
+  ],
+  "updated_files": ["/app/backend/tests/test_series.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": {"admin": "admin@erdenflix.com / admin123", "user": "test@test.com / test123"},
+  "seed_data_creation": "test_tv_import_admin_ok imports 1 popular TV page with fetch_episodes=false (mostly duplicates, no new episodes). No stale test data left.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Series/TV feature fully green. total_series=54, total_episodes≈63640 (grows with each import test). Backend tests at /app/backend/tests/test_series.py, movies tests at /app/backend/tests/test_tmdb_import.py. Both series & movie favorite lists are stored on the user document under separate keys (favorites vs series_favorites) and are independent, verified.",
+  "rca of the issue": "N/A - no issues found."
+}

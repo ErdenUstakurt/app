@@ -168,6 +168,58 @@ class WatchHistoryCreate(BaseModel):
     movie_id: str
     progress: float = 0.0
 
+class SeriesCreate(BaseModel):
+    title: str
+    overview: Optional[str] = None
+    tmdb_id: Optional[int] = None
+    genres: List[str] = []
+    first_air_date: Optional[str] = None
+    rating: Optional[float] = None
+    cast: List[str] = []
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    number_of_seasons: Optional[int] = None
+
+class SeriesResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    title: str
+    overview: Optional[str] = None
+    tmdb_id: Optional[int] = None
+    genres: List[str] = []
+    first_air_date: Optional[str] = None
+    rating: Optional[float] = None
+    cast: List[str] = []
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    number_of_seasons: Optional[int] = None
+    is_favorite: bool = False
+    created_at: str
+
+class EpisodeCreate(BaseModel):
+    series_id: str
+    season_number: int
+    episode_number: int
+    title: str
+    overview: Optional[str] = None
+    runtime: Optional[int] = None
+    air_date: Optional[str] = None
+    still_url: Optional[str] = None
+
+class EpisodeResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    series_id: str
+    season_number: int
+    episode_number: int
+    title: str
+    overview: Optional[str] = None
+    runtime: Optional[int] = None
+    air_date: Optional[str] = None
+    still_url: Optional[str] = None
+    video_path: Optional[str] = None
+    created_at: str
+
 class WatchHistoryResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str
@@ -500,7 +552,7 @@ async def create_admin():
     return {"message": "Admin created", "email": "admin@erdenflix.com", "password": "admin123"}
 
 # ============ TMDb Import (Admin only) ============
-# Turkish genre mapping
+# Turkish genre mapping (Movies)
 GENRE_TR_MAP = {
     28: "Aksiyon", 12: "Macera", 16: "Animasyon", 35: "Komedi",
     80: "Suç", 99: "Belgesel", 18: "Dram", 10751: "Aile",
@@ -509,17 +561,26 @@ GENRE_TR_MAP = {
     10770: "TV Filmi", 53: "Gerilim", 10752: "Savaş", 37: "Western"
 }
 
-def _translate_genres(genre_ids_or_objects):
+# Turkish genre mapping (TV Shows)
+TV_GENRE_TR_MAP = {
+    10759: "Aksiyon & Macera", 16: "Animasyon", 35: "Komedi", 80: "Suç",
+    99: "Belgesel", 18: "Dram", 10751: "Aile", 10762: "Çocuk",
+    9648: "Gizem", 10763: "Haber", 10764: "Reality", 10765: "Bilim Kurgu & Fantastik",
+    10766: "Pembe Dizi", 10767: "Talk Show", 10768: "Savaş & Politika", 37: "Western"
+}
+
+def _translate_genres(genre_ids_or_objects, is_tv=False):
     """Handle both genre_ids (list of ints) and genres (list of {id, name})"""
     if not genre_ids_or_objects:
         return []
+    genre_map = TV_GENRE_TR_MAP if is_tv else GENRE_TR_MAP
     result = []
     for g in genre_ids_or_objects:
         if isinstance(g, dict):
             gid = g.get("id")
         else:
             gid = g
-        tr_name = GENRE_TR_MAP.get(gid)
+        tr_name = genre_map.get(gid)
         if tr_name:
             result.append(tr_name)
     return result
@@ -657,11 +718,284 @@ async def tmdb_status(current_user: dict = Depends(get_current_user)):
     
     total_movies = await db.movies.count_documents({})
     tmdb_movies = await db.movies.count_documents({"tmdb_id": {"$ne": None}})
+    total_series = await db.series.count_documents({})
+    tmdb_series = await db.series.count_documents({"tmdb_id": {"$ne": None}})
+    total_episodes = await db.episodes.count_documents({})
     
     return {
         "tmdb_configured": bool(TMDB_API_KEY),
         "total_movies": total_movies,
-        "tmdb_imported": tmdb_movies
+        "tmdb_imported": tmdb_movies,
+        "total_series": total_series,
+        "tmdb_series": tmdb_series,
+        "total_episodes": total_episodes
+    }
+
+# ============ Series (TV Show) Routes ============
+@api_router.get("/series", response_model=List[SeriesResponse])
+async def get_series_list(
+    genre: Optional[str] = None,
+    search: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    query = {}
+    if genre:
+        query["genres"] = genre
+    if search:
+        query["title"] = {"$regex": search, "$options": "i"}
+    
+    series_list = await db.series.find(query, {"_id": 0}).to_list(2000)
+    
+    user_favorites = current_user.get("series_favorites", [])
+    for s in series_list:
+        s["is_favorite"] = s["id"] in user_favorites
+    
+    return series_list
+
+@api_router.get("/series/{series_id}", response_model=SeriesResponse)
+async def get_series(series_id: str, current_user: dict = Depends(get_current_user)):
+    series = await db.series.find_one({"id": series_id}, {"_id": 0})
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    
+    series["is_favorite"] = series["id"] in current_user.get("series_favorites", [])
+    return SeriesResponse(**series)
+
+@api_router.get("/series/{series_id}/episodes", response_model=List[EpisodeResponse])
+async def get_series_episodes(series_id: str, current_user: dict = Depends(get_current_user)):
+    series = await db.series.find_one({"id": series_id}, {"_id": 0})
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    
+    episodes = await db.episodes.find(
+        {"series_id": series_id},
+        {"_id": 0}
+    ).sort([("season_number", 1), ("episode_number", 1)]).to_list(5000)
+    
+    return episodes
+
+@api_router.post("/series", response_model=SeriesResponse)
+async def create_series(series_data: SeriesCreate, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    series_id = str(uuid.uuid4())
+    series_doc = {
+        "id": series_id,
+        **series_data.model_dump(),
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.series.insert_one(series_doc)
+    series_doc["is_favorite"] = False
+    return SeriesResponse(**series_doc)
+
+@api_router.post("/episodes", response_model=EpisodeResponse)
+async def create_episode(episode_data: EpisodeCreate, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    series = await db.series.find_one({"id": episode_data.series_id}, {"_id": 0})
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    
+    episode_id = str(uuid.uuid4())
+    episode_doc = {
+        "id": episode_id,
+        **episode_data.model_dump(),
+        "video_path": None,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.episodes.insert_one(episode_doc)
+    return EpisodeResponse(**episode_doc)
+
+@api_router.post("/episodes/{episode_id}/upload-video")
+async def upload_episode_video(
+    episode_id: str,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    episode = await db.episodes.find_one({"id": episode_id}, {"_id": 0})
+    if not episode:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    
+    ext = file.filename.split(".")[-1] if "." in file.filename else "mp4"
+    storage_path = f"{APP_NAME}/episodes/{episode_id}.{ext}"
+    data = await file.read()
+    
+    result = put_object(storage_path, data, file.content_type or "video/mp4")
+    
+    await db.episodes.update_one(
+        {"id": episode_id},
+        {"$set": {"video_path": result["path"]}}
+    )
+    
+    return {"message": "Video uploaded successfully", "path": result["path"]}
+
+@api_router.get("/episodes/{episode_id}/stream")
+async def stream_episode(
+    episode_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    episode = await db.episodes.find_one({"id": episode_id}, {"_id": 0})
+    if not episode or not episode.get("video_path"):
+        raise HTTPException(status_code=404, detail="Episode video not found")
+    
+    try:
+        data, content_type = get_object(episode["video_path"])
+        return Response(content=data, media_type=content_type)
+    except Exception as e:
+        logger.error(f"Error streaming episode: {e}")
+        raise HTTPException(status_code=500, detail="Error streaming episode")
+
+# ============ Series Favorites ============
+@api_router.post("/series/{series_id}/favorite")
+async def add_series_to_favorites(series_id: str, current_user: dict = Depends(get_current_user)):
+    series = await db.series.find_one({"id": series_id}, {"_id": 0})
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found")
+    
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$addToSet": {"series_favorites": series_id}}
+    )
+    return {"message": "Added to favorites"}
+
+@api_router.delete("/series/{series_id}/favorite")
+async def remove_series_from_favorites(series_id: str, current_user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$pull": {"series_favorites": series_id}}
+    )
+    return {"message": "Removed from favorites"}
+
+# ============ TMDb TV Import ============
+async def _import_tmdb_series(tv_results, fetch_episodes=True):
+    """Import list of TMDb TV results into DB. Also fetches season/episode details."""
+    imported = 0
+    skipped = 0
+    episodes_added = 0
+    
+    for item in tv_results:
+        tmdb_id = item.get("id")
+        if not tmdb_id:
+            continue
+        
+        existing = await db.series.find_one({"tmdb_id": tmdb_id}, {"_id": 0})
+        if existing:
+            skipped += 1
+            continue
+        
+        # Fetch full TV details
+        tv_details = tmdb_request(f"/tv/{tmdb_id}", {
+            "language": "tr-TR",
+            "append_to_response": "credits"
+        })
+        if not tv_details:
+            continue
+        
+        genres = _translate_genres(tv_details.get("genres", []), is_tv=True)
+        cast = [c.get("name") for c in tv_details.get("credits", {}).get("cast", [])[:10] if c.get("name")]
+        
+        series_id = str(uuid.uuid4())
+        series_doc = {
+            "id": series_id,
+            "title": tv_details.get("name") or "Unknown",
+            "tmdb_id": tmdb_id,
+            "overview": tv_details.get("overview") or "",
+            "genres": genres,
+            "first_air_date": tv_details.get("first_air_date"),
+            "rating": tv_details.get("vote_average"),
+            "cast": cast,
+            "poster_url": get_image_url(tv_details.get("poster_path"), "w500"),
+            "backdrop_url": get_image_url(tv_details.get("backdrop_path"), "w1280"),
+            "number_of_seasons": tv_details.get("number_of_seasons") or 0,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        
+        await db.series.insert_one(series_doc)
+        imported += 1
+        
+        # Fetch episodes for each season
+        if fetch_episodes:
+            seasons = tv_details.get("seasons", [])
+            for season in seasons:
+                season_num = season.get("season_number")
+                # Skip specials (season 0)
+                if season_num is None or season_num == 0:
+                    continue
+                
+                season_details = tmdb_request(f"/tv/{tmdb_id}/season/{season_num}", {
+                    "language": "tr-TR"
+                })
+                if not season_details:
+                    continue
+                
+                for ep in season_details.get("episodes", []):
+                    episode_doc = {
+                        "id": str(uuid.uuid4()),
+                        "series_id": series_id,
+                        "season_number": season_num,
+                        "episode_number": ep.get("episode_number") or 0,
+                        "title": ep.get("name") or f"Bölüm {ep.get('episode_number', '?')}",
+                        "overview": ep.get("overview") or "",
+                        "runtime": ep.get("runtime"),
+                        "air_date": ep.get("air_date"),
+                        "still_url": get_image_url(ep.get("still_path"), "w500"),
+                        "video_path": None,
+                        "created_at": datetime.now(timezone.utc).isoformat()
+                    }
+                    await db.episodes.insert_one(episode_doc)
+                    episodes_added += 1
+    
+    return imported, skipped, episodes_added
+
+@api_router.post("/admin/tmdb/import-tv")
+async def tmdb_import_tv(
+    category: str = Query("popular", description="popular, top_rated, on_the_air, airing_today"),
+    pages: int = Query(1, ge=1, le=20),
+    fetch_episodes: bool = Query(True, description="Also fetch season/episode details"),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    if not TMDB_API_KEY:
+        raise HTTPException(status_code=400, detail="TMDb API key gerekli")
+    
+    valid_categories = ["popular", "top_rated", "on_the_air", "airing_today"]
+    if category not in valid_categories:
+        raise HTTPException(status_code=400, detail=f"Kategori: {valid_categories}")
+    
+    total_imported = 0
+    total_skipped = 0
+    total_episodes = 0
+    
+    for page in range(1, pages + 1):
+        data = tmdb_request(f"/tv/{category}", {"page": page, "language": "tr-TR"})
+        if not data:
+            break
+        
+        results = data.get("results", [])
+        if not results:
+            break
+        
+        imported, skipped, ep_count = await _import_tmdb_series(results, fetch_episodes=fetch_episodes)
+        total_imported += imported
+        total_skipped += skipped
+        total_episodes += ep_count
+    
+    return {
+        "message": "TV içe aktarma tamamlandı",
+        "imported": total_imported,
+        "skipped_duplicates": total_skipped,
+        "episodes_added": total_episodes,
+        "category": category,
+        "pages": pages
     }
 
 # Include the router in the main app
