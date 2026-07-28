@@ -209,27 +209,20 @@ function MovieDetailPage({ user }) {
               </p>
 
               <div className="flex flex-wrap gap-4">
-                {movie.video_path && (
-                  <Button
-                    onClick={() => setPlaying(true)}
-                    className="bg-[#F9182A] hover:bg-[#E50914] text-white px-8 py-6 text-lg font-semibold rounded-md"
-                    data-testid="play-button"
-                  >
-                    <Play size={24} className="mr-2" fill="white" />
-                    Filmi İzle
-                  </Button>
-                )}
-
                 <Button
-                  onClick={handlePlayTrailer}
+                  onClick={() => {
+                    if (movie.video_path) {
+                      setPlaying(true);
+                    } else {
+                      handlePlayTrailer();
+                    }
+                  }}
                   disabled={loadingTrailer}
-                  className={movie.video_path
-                    ? "bg-white/20 hover:bg-white/30 backdrop-blur-md text-white px-8 py-6 text-lg font-semibold rounded-md"
-                    : "bg-[#F9182A] hover:bg-[#E50914] text-white px-8 py-6 text-lg font-semibold rounded-md"}
-                  data-testid="trailer-button"
+                  className="bg-[#F9182A] hover:bg-[#E50914] text-white px-8 py-6 text-lg font-semibold rounded-md"
+                  data-testid="play-button"
                 >
-                  <Youtube size={24} className="mr-2" />
-                  {loadingTrailer ? 'Yükleniyor...' : 'Fragmanı İzle'}
+                  <Play size={24} className="mr-2" fill="white" />
+                  {loadingTrailer ? 'Yükleniyor...' : 'İzle'}
                 </Button>
 
                 <Button
@@ -243,8 +236,8 @@ function MovieDetailPage({ user }) {
               </div>
 
               {!movie.video_path && (
-                <p className="text-sm text-gray-400 mt-4 max-w-2xl" data-testid="no-video-info">
-                  <span className="text-[#F9182A]">ℹ</span> Bu film için tam sürüm henüz yüklenmedi. Şu an fragmanını izleyebilirsiniz. Tam filmi izlemek için admin panelinden MP4 dosyası yüklenmesi gerekir.
+                <p className="text-xs text-gray-500 mt-4 max-w-2xl" data-testid="no-video-info">
+                  Fragman izlenir · Tam sürüm için admin panelinden MP4 yüklenmesi gerekir
                 </p>
               )}
             </div>

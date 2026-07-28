@@ -1,0 +1,26 @@
+{
+  "summary": "Verified prefetch-trailers + single 'İzle' button UX bug fix end-to-end. BACKEND (7/7 pytest pass /app/backend/tests/test_prefetch_trailers.py): (1) GET /api/admin/tmdb/status now returns integer trailers_cached (currently populated for 245+ movies from previous prefetch run). (2) POST /api/admin/tmdb/prefetch-trailers is admin-only (regular user 403, no-auth 401/403), returns the required shape {movies_processed, movies_trailer_found, series_processed, series_trailer_found}, all ints, found<=processed. (3) GET /api/movies/{id}/trailer for a cached TMDb movie (Odyssey, key H6W_1XF4HEI) returns source='cache' in <3s (measured ~0.1s). FRONTEND (via Playwright, UI login test@test.com): (a) MovieDetailPage for TMDb-backed Odyssey shows single [data-testid=play-button] labeled 'İzle'. trailer-button testid REMOVED (query returns null). (b) [data-testid=no-video-info] displays exact copy 'Fragman izlenir · Tam sürüm için admin panelinden MP4 yüklenmesi gerekir'. (c) String 'Video Mevcut Değil' fully removed from DOM. (d) Clicking play-button opens [data-testid=trailer-modal] in 0.09s with iframe src https://www.youtube.com/embed/H6W_1XF4HEI?autoplay=1&rel=0 (matches cached trailer_key). close-trailer-button dismisses. (e) Manual movie Inception (tmdb_id=null): single İzle button visible, click triggers visible toast 'Bu film için fragman bulunamadı' (confirmed in screenshot). (f) Home page still renders row-item cards; /series and /favorites pages load without regression.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_prefetch_trailers.py",
+    "/app/backend/tests/test_trailer.py",
+    "/app/test_reports/pytest/prefetch_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "prefetch_all_trailers duplicates the 3-tier video selection loop (Trailer+official > Trailer > Teaser) FOUR times (movies+series x 2 langs) - same block that already exists in get_movie_trailer/get_series_trailer. Extract a helper `_pick_youtube_key(tmdb_videos_endpoint)` to remove ~60 lines of duplication.",
+    "prefetch endpoint runs sync tmdb_request (requests library) in a tight loop from an async endpoint - blocks event loop for potentially minutes with limit=500. Wrap in asyncio.to_thread or use httpx.AsyncClient with asyncio.gather + concurrency limit.",
+    "prefetch has no progress reporting and long runtime (up to 2000 TMDb calls x 2 langs = 4000 HTTP requests worst case). Consider background task (FastAPI BackgroundTasks / job queue) instead of blocking HTTP.",
+    "trailer_key cache never invalidates - if TMDb removes/replaces the YouTube video, the iframe will show 'Video unavailable'. Add optional force=true param on prefetch to refresh, and/or a TTL.",
+    "server.py is now ~1326 lines; router split still outstanding from prior iterations."
+  ],
+  "updated_files": ["/app/backend/tests/test_prefetch_trailers.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": {"admin": "admin@erdenflix.com / admin123", "user": "test@test.com / test123"},
+  "seed_data_creation": "None. Reused prior seed. Prefetch endpoint idempotent (skips movies where trailer_key already set).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Bug fix confirmed. MovieDetailPage exposes: play-button (single, smart: video if video_path else trailer), trailer-modal, trailer-iframe, close-trailer-button, no-video-info. trailer-button testid is REMOVED. Backend /api/admin/tmdb/prefetch-trailers requires admin, supports ?limit=N (1..2000), returns {movies_processed, movies_trailer_found, series_processed, series_trailer_found}. tmdb/status returns trailers_cached int. Cached trailer endpoint round-trip ~0.1s. Tests: /app/backend/tests/test_prefetch_trailers.py (new, 7 tests) + /app/backend/tests/test_trailer.py (existing, 6 tests).",
+  "rca of the issue": "N/A - reported bug is fixed. Old dual-button UX with 'Video Mevcut Değil' has been replaced with a single 'İzle' button that transparently plays MP4 when uploaded or opens the YouTube trailer modal when only a trailer_key exists. TMDb trailer keys prefetched into DB make the click instant (no TMDb round-trip)."
+}

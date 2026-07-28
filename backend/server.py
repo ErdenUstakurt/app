@@ -932,6 +932,7 @@ async def tmdb_status(current_user: dict = Depends(get_current_user)):
     total_series = await db.series.count_documents({})
     tmdb_series = await db.series.count_documents({"tmdb_id": {"$ne": None}})
     total_episodes = await db.episodes.count_documents({})
+    trailers_cached = await db.movies.count_documents({"trailer_key": {"$ne": None}})
     
     return {
         "tmdb_configured": bool(TMDB_API_KEY),
@@ -939,7 +940,98 @@ async def tmdb_status(current_user: dict = Depends(get_current_user)):
         "tmdb_imported": tmdb_movies,
         "total_series": total_series,
         "tmdb_series": tmdb_series,
-        "total_episodes": total_episodes
+        "total_episodes": total_episodes,
+        "trailers_cached": trailers_cached
+    }
+
+@api_router.post("/admin/tmdb/prefetch-trailers")
+async def prefetch_all_trailers(
+    limit: int = Query(500, ge=1, le=2000),
+    current_user: dict = Depends(get_current_user)
+):
+    """Prefetch YouTube trailer keys for all TMDb-backed movies and series without a cached trailer."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    if not TMDB_API_KEY:
+        raise HTTPException(status_code=400, detail="TMDb API key gerekli")
+    
+    # Movies without cached trailer
+    movies = await db.movies.find(
+        {"tmdb_id": {"$ne": None}, "trailer_key": {"$in": [None, ""]}},
+        {"_id": 0, "id": 1, "tmdb_id": 1}
+    ).limit(limit).to_list(limit)
+    
+    movie_found = 0
+    for m in movies:
+        tmdb_id = m["tmdb_id"]
+        trailer_key = None
+        for lang in ["tr-TR", "en-US"]:
+            data = tmdb_request(f"/movie/{tmdb_id}/videos", {"language": lang})
+            if not data:
+                continue
+            for v in data.get("results", []):
+                if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
+                    trailer_key = v.get("key"); break
+            if not trailer_key:
+                for v in data.get("results", []):
+                    if v.get("type") == "Trailer" and v.get("site") == "YouTube":
+                        trailer_key = v.get("key"); break
+            if not trailer_key:
+                for v in data.get("results", []):
+                    if v.get("type") == "Teaser" and v.get("site") == "YouTube":
+                        trailer_key = v.get("key"); break
+            if trailer_key:
+                break
+        
+        if trailer_key:
+            await db.movies.update_one(
+                {"id": m["id"]},
+                {"$set": {"trailer_key": trailer_key}}
+            )
+            movie_found += 1
+    
+    # Series without cached trailer
+    series_list = await db.series.find(
+        {"tmdb_id": {"$ne": None}, "trailer_key": {"$in": [None, ""]}},
+        {"_id": 0, "id": 1, "tmdb_id": 1}
+    ).limit(limit).to_list(limit)
+    
+    series_found = 0
+    for s in series_list:
+        tmdb_id = s["tmdb_id"]
+        trailer_key = None
+        for lang in ["tr-TR", "en-US"]:
+            data = tmdb_request(f"/tv/{tmdb_id}/videos", {"language": lang})
+            if not data:
+                continue
+            for v in data.get("results", []):
+                if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
+                    trailer_key = v.get("key"); break
+            if not trailer_key:
+                for v in data.get("results", []):
+                    if v.get("type") == "Trailer" and v.get("site") == "YouTube":
+                        trailer_key = v.get("key"); break
+            if not trailer_key:
+                for v in data.get("results", []):
+                    if v.get("type") == "Teaser" and v.get("site") == "YouTube":
+                        trailer_key = v.get("key"); break
+            if trailer_key:
+                break
+        
+        if trailer_key:
+            await db.series.update_one(
+                {"id": s["id"]},
+                {"$set": {"trailer_key": trailer_key}}
+            )
+            series_found += 1
+    
+    return {
+        "message": "Fragmanlar önden yüklendi",
+        "movies_processed": len(movies),
+        "movies_trailer_found": movie_found,
+        "series_processed": len(series_list),
+        "series_trailer_found": series_found
     }
 
 # ============ Series (TV Show) Routes ============
