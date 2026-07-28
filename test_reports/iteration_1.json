@@ -1,0 +1,53 @@
+{
+  "summary": "Smoke-tested ErdenFlix backend + frontend end-to-end. Auth (register/login test + admin), movie list (12 movies), search, category filter, movie detail, favorites toggle, favorites page, watch history page and admin-route protection all work. Admin panel accessible only to admin.",
+  "tested_scope": ["frontend", "backend", "auth", "integration"],
+  "passed": [
+    "Backend GET /api/movies returns 12 movies (with auth token)",
+    "Backend POST /api/auth/register works (test@test.com created)",
+    "Backend POST /api/auth/login works for both test user and admin",
+    "Backend search /api/movies?search=Matrix returns 1 result",
+    "Frontend loads and redirects unauthenticated users to /login",
+    "Login page: test@test.com/test123 login succeeds -> home (toast 'Giriş başarılı!')",
+    "Home shows Hero (Inception) + category tabs (Tümü/Aksiyon/Komedi/Dram/Korku/Bilim Kurgu/Romantik/Gerilim) + full 12-movie grid",
+    "Search input filters grid to 'Matrix' correctly",
+    "Aksiyon category filter click works",
+    "Movie card click navigates to /movie/{id} - detail page shows poster, backdrop, title, year, rating, duration, description, genres, cast",
+    "Favorite toggle button ('Favorilere Ekle') works; movie appears in Favorilerim page",
+    "İzleme Geçmişi page loads (empty state 'İzleme geçmişiniz boş' for new user)",
+    "Admin route protection: test user visiting /admin is redirected back to /",
+    "Admin login (admin@erdenflix.com/admin123) works and /admin shows Film Ekle form with all required fields (title, description, genres, date, rating, duration, actors, poster URL, backdrop URL, video file)",
+    "Navbar shows Ana Sayfa/Favorilerim/İzleme Geçmişi for user and additional 'Film Ekle' link for admin"
+  ],
+  "failed": [
+    {
+      "area": "Frontend - Movie Cards",
+      "issue": "Movie card grid images have a hover overlay div (bg-black/70) that intercepts pointer events, causing normal clicks (without force) to be blocked. Real users likely still work because hover triggers show the overlay CTA; but automated clicks and possibly some touch interactions may be affected.",
+      "evidence": "Playwright: 'div ... class=\"absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 ...\" intercepts pointer events' - had to use force=True",
+      "priority": "LOW"
+    },
+    {
+      "area": "Frontend - Logout",
+      "issue": "Could not locate a visible logout control by text ('Çıkış'/'Logout') or common data-testid; likely nested inside the avatar dropdown menu (top-right 'T'/'A' avatar). Not verified as broken but not directly discoverable to automation.",
+      "evidence": "page.query_selector for 'Çıkış'/'Logout' returned null on home; avatar 'T'/'A' visible but no data-testid",
+      "priority": "LOW"
+    },
+    {
+      "area": "Feature scope",
+      "issue": "All 12 seeded movies have video_path=null so playback shows 'Video Mevcut Değil'. Expected per handoff note but end-to-end playback flow cannot be verified until an admin uploads a video via Film Ekle.",
+      "evidence": "Detail page shows disabled 'Video Mevcut Değil' button for Inception",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "Optional: fix overlay pointer-events on MovieCard (add pointer-events-none to overlay or move click handler to a top-level Link/anchor) to improve testability and accessibility.",
+    "Optional: add data-testid attributes to key elements (movie-card, favorite-toggle, logout-button, avatar-menu) for more robust automated tests.",
+    "Optional: expose a visible logout/menu trigger or verify avatar-dropdown logout works."
+  ],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "retest_needed": false,
+  "full_testing_deferred": true,
+  "test_credentials": {
+    "admin": "admin@erdenflix.com / admin123 (working)",
+    "test_user": "test@test.com / test123 (did not exist initially; registered during this test run and now works)"
+  }
+}

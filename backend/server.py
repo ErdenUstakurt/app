@@ -1,15 +1,23 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Header, UploadFile, File, Query, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import StreamingResponse, Response
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import jwt
+from passlib.context import CryptContext
+import requests
+import time
+import json
+import httpx
+from io import BytesIO
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,52 +27,477 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+# Auth setup
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer()
+JWT_SECRET = os.environ.get('JWT_SECRET', 'your-secret-key')
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRATION_HOURS = 24 * 7  # 1 week
 
-# Create a router with the /api prefix
+# Object Storage setup
+STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
+EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
+APP_NAME = "erdenflix"
+storage_key = None
+
+# TMDb setup
+TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
+TMDB_BASE_URL = "https://api.themoviedb.org/3"
+IMAGE_BASE = "https://image.tmdb.org/t/p/"
+tmdb_cache = {}
+CACHE_TTL = 3600  # 1 hour
+
+# Create the main app
+app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# ============ Object Storage Functions ============
+def init_storage():
+    global storage_key
+    if storage_key:
+        return storage_key
+    try:
+        resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=30)
+        resp.raise_for_status()
+        storage_key = resp.json()["storage_key"]
+        logger.info("Storage initialized successfully")
+        return storage_key
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
+        raise
+
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = init_storage()
+    resp = requests.put(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Content-Type": content_type},
+        data=data, timeout=300
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+def get_object(path: str) -> tuple:
+    key = init_storage()
+    resp = requests.get(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key}, timeout=120
+    )
+    resp.raise_for_status()
+    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
+# ============ TMDb Functions ============
+def tmdb_request(endpoint, params=None):
+    if not TMDB_API_KEY:
+        return None
+    params = params or {}
+    cache_key = f"{endpoint}_{json.dumps(params, sort_keys=True)}"
+    cached = tmdb_cache.get(cache_key)
+    if cached and time.time() - cached["ts"] < CACHE_TTL:
+        return cached["data"]
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    url = f"{TMDB_BASE_URL}{endpoint}"
+    params["api_key"] = TMDB_API_KEY
+    try:
+        resp = requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        tmdb_cache[cache_key] = {"data": data, "ts": time.time()}
+        return data
+    except Exception as e:
+        logger.error(f"TMDb request failed: {e}")
+        return None
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+def get_image_url(path, size="w500"):
+    return f"{IMAGE_BASE}{size}{path}" if path else None
 
-# Add your routes to the router instead of directly to app
+# ============ Pydantic Models ============
+class UserRegister(BaseModel):
+    name: str
+    email: EmailStr
+    password: str
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    name: str
+    email: str
+    role: str = "user"
+    created_at: str
+
+class MovieCreate(BaseModel):
+    title: str
+    overview: Optional[str] = None
+    tmdb_id: Optional[int] = None
+    genres: List[str] = []
+    release_date: Optional[str] = None
+    rating: Optional[float] = None
+    duration: Optional[int] = None
+    cast: List[str] = []
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+
+class MovieResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    title: str
+    overview: Optional[str] = None
+    tmdb_id: Optional[int] = None
+    genres: List[str] = []
+    release_date: Optional[str] = None
+    rating: Optional[float] = None
+    duration: Optional[int] = None
+    cast: List[str] = []
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    video_path: Optional[str] = None
+    is_favorite: bool = False
+    created_at: str
+
+class WatchHistoryCreate(BaseModel):
+    movie_id: str
+    progress: float = 0.0
+
+class WatchHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    user_id: str
+    movie_id: str
+    progress: float
+    last_watched: str
+
+# ============ Auth Functions ============
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def create_access_token(data: dict) -> str:
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    try:
+        token = credentials.credentials
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload.get("sub")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        user = await db.users.find_one({"id": user_id}, {"_id": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# ============ Routes ============
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "ErdenFlix API is running"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+# ============ Auth Routes ============
+@api_router.post("/auth/register")
+async def register(user_data: UserRegister):
+    existing_user = await db.users.find_one({"email": user_data.email}, {"_id": 0})
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Email already registered")
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    user_id = str(uuid.uuid4())
+    user_doc = {
+        "id": user_id,
+        "name": user_data.name,
+        "email": user_data.email,
+        "password_hash": hash_password(user_data.password),
+        "role": "user",
+        "favorites": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    await db.users.insert_one(user_doc)
+    
+    token = create_access_token({"sub": user_id})
+    return {
+        "token": token,
+        "user": UserResponse(
+            id=user_id,
+            name=user_data.name,
+            email=user_data.email,
+            role="user",
+            created_at=user_doc["created_at"]
+        )
+    }
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.post("/auth/login")
+async def login(credentials: UserLogin):
+    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    if not user or not verify_password(credentials.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    token = create_access_token({"sub": user["id"]})
+    return {
+        "token": token,
+        "user": UserResponse(
+            id=user["id"],
+            name=user["name"],
+            email=user["email"],
+            role=user.get("role", "user"),
+            created_at=user["created_at"]
+        )
+    }
+
+@api_router.get("/auth/me", response_model=UserResponse)
+async def get_me(current_user: dict = Depends(get_current_user)):
+    return UserResponse(**current_user)
+
+# ============ Movie Routes ============
+@api_router.get("/movies", response_model=List[MovieResponse])
+async def get_movies(
+    genre: Optional[str] = None,
+    search: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    query = {}
+    if genre:
+        query["genres"] = genre
+    if search:
+        query["title"] = {"$regex": search, "$options": "i"}
     
-    return status_checks
+    movies = await db.movies.find(query, {"_id": 0}).to_list(1000)
+    
+    # Add is_favorite flag
+    user_favorites = current_user.get("favorites", [])
+    for movie in movies:
+        movie["is_favorite"] = movie["id"] in user_favorites
+    
+    return movies
+
+@api_router.get("/movies/{movie_id}", response_model=MovieResponse)
+async def get_movie(movie_id: str, current_user: dict = Depends(get_current_user)):
+    movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    
+    movie["is_favorite"] = movie["id"] in current_user.get("favorites", [])
+    return MovieResponse(**movie)
+
+@api_router.post("/movies", response_model=MovieResponse)
+async def create_movie(movie_data: MovieCreate, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    movie_id = str(uuid.uuid4())
+    movie_doc = {
+        "id": movie_id,
+        **movie_data.model_dump(),
+        "video_path": None,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.movies.insert_one(movie_doc)
+    movie_doc["is_favorite"] = False
+    return MovieResponse(**movie_doc)
+
+@api_router.post("/movies/{movie_id}/upload-video")
+async def upload_movie_video(
+    movie_id: str,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    
+    movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    
+    # Upload to object storage
+    ext = file.filename.split(".")[-1] if "." in file.filename else "mp4"
+    storage_path = f"{APP_NAME}/videos/{movie_id}.{ext}"
+    data = await file.read()
+    
+    result = put_object(storage_path, data, file.content_type or "video/mp4")
+    
+    # Update movie with video path
+    await db.movies.update_one(
+        {"id": movie_id},
+        {"$set": {"video_path": result["path"]}}
+    )
+    
+    return {"message": "Video uploaded successfully", "path": result["path"]}
+
+@api_router.get("/movies/{movie_id}/stream")
+async def stream_movie(
+    movie_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
+    if not movie or not movie.get("video_path"):
+        raise HTTPException(status_code=404, detail="Movie video not found")
+    
+    try:
+        data, content_type = get_object(movie["video_path"])
+        return Response(content=data, media_type=content_type)
+    except Exception as e:
+        logger.error(f"Error streaming movie: {e}")
+        raise HTTPException(status_code=500, detail="Error streaming movie")
+
+# ============ Favorites Routes ============
+@api_router.post("/movies/{movie_id}/favorite")
+async def add_to_favorites(movie_id: str, current_user: dict = Depends(get_current_user)):
+    movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$addToSet": {"favorites": movie_id}}
+    )
+    
+    return {"message": "Added to favorites"}
+
+@api_router.delete("/movies/{movie_id}/favorite")
+async def remove_from_favorites(movie_id: str, current_user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$pull": {"favorites": movie_id}}
+    )
+    
+    return {"message": "Removed from favorites"}
+
+@api_router.get("/favorites", response_model=List[MovieResponse])
+async def get_favorites(current_user: dict = Depends(get_current_user)):
+    favorite_ids = current_user.get("favorites", [])
+    if not favorite_ids:
+        return []
+    
+    movies = await db.movies.find({"id": {"$in": favorite_ids}}, {"_id": 0}).to_list(1000)
+    for movie in movies:
+        movie["is_favorite"] = True
+    
+    return movies
+
+# ============ Watch History Routes ============
+@api_router.post("/watch-history")
+async def save_watch_progress(
+    history_data: WatchHistoryCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    existing = await db.watch_history.find_one({
+        "user_id": current_user["id"],
+        "movie_id": history_data.movie_id
+    }, {"_id": 0})
+    
+    if existing:
+        await db.watch_history.update_one(
+            {"id": existing["id"]},
+            {
+                "$set": {
+                    "progress": history_data.progress,
+                    "last_watched": datetime.now(timezone.utc).isoformat()
+                }
+            }
+        )
+        return {"message": "Progress updated"}
+    else:
+        history_id = str(uuid.uuid4())
+        history_doc = {
+            "id": history_id,
+            "user_id": current_user["id"],
+            "movie_id": history_data.movie_id,
+            "progress": history_data.progress,
+            "last_watched": datetime.now(timezone.utc).isoformat()
+        }
+        await db.watch_history.insert_one(history_doc)
+        return {"message": "Progress saved"}
+
+@api_router.get("/watch-history", response_model=List[MovieResponse])
+async def get_watch_history(current_user: dict = Depends(get_current_user)):
+    history = await db.watch_history.find(
+        {"user_id": current_user["id"]},
+        {"_id": 0}
+    ).sort("last_watched", -1).to_list(100)
+    
+    movie_ids = [h["movie_id"] for h in history]
+    if not movie_ids:
+        return []
+    
+    movies = await db.movies.find({"id": {"$in": movie_ids}}, {"_id": 0}).to_list(1000)
+    
+    user_favorites = current_user.get("favorites", [])
+    for movie in movies:
+        movie["is_favorite"] = movie["id"] in user_favorites
+    
+    return movies
+
+# ============ TMDb Routes ============
+@api_router.get("/tmdb/trending")
+async def get_trending_movies(current_user: dict = Depends(get_current_user)):
+    data = tmdb_request("/trending/movie/week")
+    if not data:
+        return {"results": []}
+    
+    results = data.get("results", [])
+    for item in results:
+        item["poster_url"] = get_image_url(item.get("poster_path"), "w500")
+        item["backdrop_url"] = get_image_url(item.get("backdrop_path"), "w1280")
+    
+    return {"results": results}
+
+@api_router.get("/tmdb/search")
+async def search_tmdb(q: str, current_user: dict = Depends(get_current_user)):
+    data = tmdb_request("/search/movie", {"query": q})
+    if not data:
+        return {"results": []}
+    
+    results = data.get("results", [])
+    for item in results:
+        item["poster_url"] = get_image_url(item.get("poster_path"), "w500")
+        item["backdrop_url"] = get_image_url(item.get("backdrop_path"), "w1280")
+    
+    return {"results": results}
+
+@api_router.get("/tmdb/genres")
+async def get_tmdb_genres(current_user: dict = Depends(get_current_user)):
+    data = tmdb_request("/genre/movie/list")
+    if not data:
+        return {"genres": []}
+    return {"genres": data.get("genres", [])}
+
+# ============ Admin: Create admin user ============
+@api_router.post("/admin/create-first-admin")
+async def create_admin():
+    existing_admin = await db.users.find_one({"role": "admin"}, {"_id": 0})
+    if existing_admin:
+        raise HTTPException(status_code=400, detail="Admin already exists")
+    
+    admin_id = str(uuid.uuid4())
+    admin_doc = {
+        "id": admin_id,
+        "name": "Admin",
+        "email": "admin@erdenflix.com",
+        "password_hash": hash_password("admin123"),
+        "role": "admin",
+        "favorites": [],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.users.insert_one(admin_doc)
+    return {"message": "Admin created", "email": "admin@erdenflix.com", "password": "admin123"}
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -77,12 +510,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+@app.on_event("startup")
+async def startup():
+    try:
+        init_storage()
+        logger.info("Storage initialized")
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
