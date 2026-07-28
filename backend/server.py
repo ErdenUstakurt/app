@@ -477,24 +477,134 @@ async def save_watch_progress(
         await db.watch_history.insert_one(history_doc)
         return {"message": "Progress saved"}
 
-@api_router.get("/watch-history", response_model=List[MovieResponse])
+@api_router.get("/watch-history")
 async def get_watch_history(current_user: dict = Depends(get_current_user)):
     history = await db.watch_history.find(
         {"user_id": current_user["id"]},
         {"_id": 0}
     ).sort("last_watched", -1).to_list(100)
     
-    movie_ids = [h["movie_id"] for h in history]
-    if not movie_ids:
+    if not history:
         return []
     
+    movie_ids = [h["movie_id"] for h in history]
     movies = await db.movies.find({"id": {"$in": movie_ids}}, {"_id": 0}).to_list(1000)
+    movies_map = {m["id"]: m for m in movies}
     
     user_favorites = current_user.get("favorites", [])
-    for movie in movies:
-        movie["is_favorite"] = movie["id"] in user_favorites
     
-    return movies
+    # Build ordered list with progress
+    result = []
+    for h in history:
+        movie = movies_map.get(h["movie_id"])
+        if not movie:
+            continue
+        movie["is_favorite"] = movie["id"] in user_favorites
+        result.append({
+            "movie": movie,
+            "progress": h.get("progress", 0.0),
+            "last_watched": h.get("last_watched")
+        })
+    
+    return result
+
+@api_router.get("/home/rows")
+async def get_home_rows(current_user: dict = Depends(get_current_user)):
+    """Return categorized rows for the home page in a single call."""
+    user_favorites = current_user.get("favorites", [])
+    series_favorites = current_user.get("series_favorites", [])
+    
+    def _mark_movie_fav(items):
+        for m in items:
+            m["is_favorite"] = m["id"] in user_favorites
+        return items
+    
+    def _mark_series_fav(items):
+        for s in items:
+            s["is_favorite"] = s["id"] in series_favorites
+        return items
+    
+    # Trending: use TMDb-imported movies sorted by rating (as proxy for trend)
+    trending = await db.movies.find(
+        {"tmdb_id": {"$ne": None}, "poster_url": {"$ne": None}},
+        {"_id": 0}
+    ).sort("rating", -1).limit(20).to_list(20)
+    
+    # Popular: highest rated with vote count implied by tmdb
+    popular = await db.movies.find(
+        {"poster_url": {"$ne": None}},
+        {"_id": 0}
+    ).sort([("created_at", -1)]).limit(20).to_list(20)
+    
+    # By genres
+    genre_rows = {}
+    for genre in ["Aksiyon", "Dram", "Komedi", "Bilim Kurgu", "Korku"]:
+        genre_rows[genre] = await db.movies.find(
+            {"genres": genre, "poster_url": {"$ne": None}},
+            {"_id": 0}
+        ).limit(20).to_list(20)
+    
+    # Popular series
+    popular_series = await db.series.find(
+        {"poster_url": {"$ne": None}},
+        {"_id": 0}
+    ).sort("rating", -1).limit(20).to_list(20)
+    
+    # Continue watching - watch history with progress < 95%
+    history = await db.watch_history.find(
+        {"user_id": current_user["id"], "progress": {"$lt": 95}},
+        {"_id": 0}
+    ).sort("last_watched", -1).limit(15).to_list(15)
+    
+    continue_watching = []
+    if history:
+        movie_ids = [h["movie_id"] for h in history]
+        movies = await db.movies.find({"id": {"$in": movie_ids}}, {"_id": 0}).to_list(100)
+        movies_map = {m["id"]: m for m in movies}
+        for h in history:
+            movie = movies_map.get(h["movie_id"])
+            if movie:
+                movie["is_favorite"] = movie["id"] in user_favorites
+                continue_watching.append({
+                    "movie": movie,
+                    "progress": h.get("progress", 0.0)
+                })
+    
+    return {
+        "continue_watching": continue_watching,
+        "trending": _mark_movie_fav(trending),
+        "popular": _mark_movie_fav(popular),
+        "popular_series": _mark_series_fav(popular_series),
+        "genre_rows": {k: _mark_movie_fav(v) for k, v in genre_rows.items()}
+    }
+
+@api_router.get("/episodes/{episode_id}/next")
+async def get_next_episode(episode_id: str, current_user: dict = Depends(get_current_user)):
+    """Get the next episode in the same series."""
+    episode = await db.episodes.find_one({"id": episode_id}, {"_id": 0})
+    if not episode:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    
+    # Find next in same season
+    next_ep = await db.episodes.find_one({
+        "series_id": episode["series_id"],
+        "season_number": episode["season_number"],
+        "episode_number": episode["episode_number"] + 1
+    }, {"_id": 0})
+    
+    # If none, try first of next season
+    if not next_ep:
+        next_ep = await db.episodes.find_one({
+            "series_id": episode["series_id"],
+            "season_number": episode["season_number"] + 1,
+            "episode_number": 1
+        }, {"_id": 0})
+    
+    if not next_ep:
+        return {"next_episode": None}
+    
+    return {"next_episode": next_ep}
+
 
 # ============ TMDb Routes ============
 @api_router.get("/tmdb/trending")

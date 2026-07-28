@@ -68,3 +68,12 @@ video::-webkit-media-controls-panel {
 .hero-overlay {
   background: linear-gradient(to top, #0A0A0A 0%, rgba(10, 10, 10, 0.4) 50%, transparent 100%);
 }
+
+/* Hide scrollbar for horizontal rows */
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

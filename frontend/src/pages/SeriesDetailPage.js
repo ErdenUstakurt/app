@@ -26,6 +26,9 @@ function SeriesDetailPage({ user }) {
   const [loading, setLoading] = useState(true);
   const [playing, setPlaying] = useState(null); // episode object
   const [isFavorite, setIsFavorite] = useState(false);
+  const [nextEpisode, setNextEpisode] = useState(null);
+  const [showNextEpisodePrompt, setShowNextEpisodePrompt] = useState(false);
+  const [countdown, setCountdown] = useState(10);
 
   useEffect(() => {
     fetchData();
@@ -77,6 +80,62 @@ function SeriesDetailPage({ user }) {
     }
   };
 
+  // Fetch next episode when playing changes
+  useEffect(() => {
+    if (!playing) {
+      setNextEpisode(null);
+      setShowNextEpisodePrompt(false);
+      return;
+    }
+    const fetchNext = async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const response = await axios.get(`${API}/episodes/${playing.id}/next`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        setNextEpisode(response.data.next_episode);
+      } catch (error) {
+        setNextEpisode(null);
+      }
+    };
+    fetchNext();
+  }, [playing]);
+
+  // Countdown for next episode auto-play
+  useEffect(() => {
+    if (!showNextEpisodePrompt || !nextEpisode) return;
+    if (countdown <= 0) {
+      handlePlayNext();
+      return;
+    }
+    const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNextEpisodePrompt, countdown, nextEpisode]);
+
+  const handleVideoEnded = () => {
+    if (nextEpisode && nextEpisode.video_path) {
+      setCountdown(10);
+      setShowNextEpisodePrompt(true);
+    }
+  };
+
+  const handlePlayNext = () => {
+    if (!nextEpisode) return;
+    setShowNextEpisodePrompt(false);
+    setCountdown(10);
+    // Update selected season if changed
+    if (nextEpisode.season_number !== playing.season_number) {
+      setSelectedSeason(String(nextEpisode.season_number));
+    }
+    setPlaying(nextEpisode);
+  };
+
+  const handleCancelNext = () => {
+    setShowNextEpisodePrompt(false);
+    setCountdown(10);
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center">
@@ -108,13 +167,54 @@ function SeriesDetailPage({ user }) {
             </p>
           </div>
           <video
+            key={playing.id}
             className="w-full h-full"
             controls
             autoPlay
+            onEnded={handleVideoEnded}
             data-testid="video-player"
           >
             <source src={`${API}/episodes/${playing.id}/stream`} type="video/mp4" />
           </video>
+
+          {/* Next Episode Prompt */}
+          {showNextEpisodePrompt && nextEpisode && (
+            <div className="absolute bottom-24 right-8 z-50 bg-[#141414] border border-white/10 rounded-md p-6 max-w-md shadow-2xl" data-testid="next-episode-prompt">
+              <p className="text-xs uppercase tracking-widest text-gray-400 mb-2">Sonraki Bölüm</p>
+              <div className="flex gap-4">
+                {nextEpisode.still_url && (
+                  <img
+                    src={nextEpisode.still_url}
+                    alt={nextEpisode.title}
+                    className="w-32 aspect-video object-cover rounded-md flex-shrink-0"
+                  />
+                )}
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-gray-400 mb-1">
+                    S{nextEpisode.season_number} · E{nextEpisode.episode_number}
+                  </p>
+                  <h4 className="text-white font-semibold mb-2 line-clamp-2">{nextEpisode.title}</h4>
+                </div>
+              </div>
+              <div className="flex gap-3 mt-4">
+                <Button
+                  onClick={handlePlayNext}
+                  className="flex-1 bg-[#F9182A] hover:bg-[#E50914] text-white font-semibold rounded-md"
+                  data-testid="play-next-button"
+                >
+                  <Play size={16} className="mr-2" fill="white" />
+                  Şimdi Oynat ({countdown}s)
+                </Button>
+                <Button
+                  onClick={handleCancelNext}
+                  className="bg-white/10 hover:bg-white/20 text-white font-semibold rounded-md"
+                  data-testid="cancel-next-button"
+                >
+                  İptal
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <>
