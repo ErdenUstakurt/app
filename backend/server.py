@@ -30,7 +30,7 @@ db = client[os.environ['DB_NAME']]
 # Auth setup
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer()
-JWT_SECRET = os.environ.get('JWT_SECRET', 'your-secret-key')
+JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRATION_HOURS = 24 * 7  # 1 week
 
@@ -39,6 +39,10 @@ STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
 APP_NAME = "erdenflix"
 storage_key = None
+
+# Upload limits
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024 * 1024  # 10 GB per file
+MAX_FILENAME_LEN = 300
 
 # TMDb setup
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
@@ -59,7 +63,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ============ Object Storage Functions ============
-def init_storage():
+def init_storage() -> str:
     global storage_key
     if storage_key:
         return storage_key
@@ -93,7 +97,7 @@ def get_object(path: str) -> tuple:
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 # ============ TMDb Functions ============
-def tmdb_request(endpoint, params=None):
+def tmdb_request(endpoint: str, params: Optional[dict] = None) -> Optional[dict]:
     if not TMDB_API_KEY:
         return None
     params = params or {}
@@ -114,8 +118,78 @@ def tmdb_request(endpoint, params=None):
         logger.error(f"TMDb request failed: {e}")
         return None
 
-def get_image_url(path, size="w500"):
+def get_image_url(path: Optional[str], size: str = "w500") -> Optional[str]:
     return f"{IMAGE_BASE}{size}{path}" if path else None
+
+# ============ Shared helpers ============
+import re as _re
+
+_MEDIA_EXT_RE = _re.compile(r'\.(mp4|mkv|avi|mov|webm|m4v)$', _re.IGNORECASE)
+_BRACKETS_RE = _re.compile(r'\[.*?\]|\(.*?\)')
+_YEAR_TAIL_RE = _re.compile(r'[\s\._\-]+(19|20)\d{2}.*$')
+_QUALITY_TAIL_RE = _re.compile(
+    r'[\s\._\-]+(1080p|720p|480p|2160p|4k|bluray|webrip|hdrip|dvdrip|x264|x265|h264|hevc).*$',
+    _re.IGNORECASE
+)
+_ARTICLE_PREFIX_RE = _re.compile(r'^(the|a|an)\s+', _re.IGNORECASE)
+
+
+def _clean_media_query(filename: str) -> str:
+    """Extract a clean, searchable title from a media filename."""
+    if not filename:
+        return ""
+    name = _MEDIA_EXT_RE.sub('', filename)
+    name = _BRACKETS_RE.sub('', name)
+    name = _YEAR_TAIL_RE.sub('', name)
+    name = _QUALITY_TAIL_RE.sub('', name)
+    name = _re.sub(r'[._\-]+', ' ', name).strip()
+    name = _re.sub(r'\s+', ' ', name)
+    return name
+
+
+def _extract_trailer_key(videos: list) -> Optional[str]:
+    """Pick best YouTube trailer/teaser key from TMDb videos results."""
+    if not videos:
+        return None
+    for v in videos:
+        if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
+            return v.get("key")
+    for v in videos:
+        if v.get("type") == "Trailer" and v.get("site") == "YouTube":
+            return v.get("key")
+    for v in videos:
+        if v.get("type") == "Teaser" and v.get("site") == "YouTube":
+            return v.get("key")
+    return None
+
+
+def _fetch_trailer_key(kind: str, tmdb_id: int) -> Optional[str]:
+    """Fetch trailer key for a movie ('movie') or TV show ('tv') from TMDb, trying tr then en."""
+    if not TMDB_API_KEY or not tmdb_id:
+        return None
+    for lang in ("tr-TR", "en-US"):
+        data = tmdb_request(f"/{kind}/{tmdb_id}/videos", {"language": lang})
+        if not data:
+            continue
+        key = _extract_trailer_key(data.get("results", []))
+        if key:
+            return key
+    return None
+
+
+def _validate_filename(filename: str) -> str:
+    """Validate and sanitize user-provided filename input."""
+    if not filename or not isinstance(filename, str):
+        raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
+    if len(filename) > MAX_FILENAME_LEN:
+        raise HTTPException(status_code=400, detail=f"Dosya adı çok uzun (max {MAX_FILENAME_LEN})")
+    return filename
+
+
+def _require_admin(current_user: dict) -> None:
+    """Raise 403 if the current user is not an admin."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
 
 # ============ Pydantic Models ============
 class UserRegister(BaseModel):
@@ -350,8 +424,7 @@ async def get_movie(movie_id: str, current_user: dict = Depends(get_current_user
 
 @api_router.post("/movies", response_model=MovieResponse)
 async def create_movie(movie_data: MovieCreate, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     movie_id = str(uuid.uuid4())
     movie_doc = {
@@ -371,17 +444,18 @@ async def upload_movie_video(
     file: UploadFile = File(...),
     current_user: dict = Depends(get_current_user)
 ):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     movie = await db.movies.find_one({"id": movie_id}, {"_id": 0})
     if not movie:
         raise HTTPException(status_code=404, detail="Movie not found")
     
     # Upload to object storage
-    ext = file.filename.split(".")[-1] if "." in file.filename else "mp4"
+    ext = file.filename.split(".")[-1] if file.filename and "." in file.filename else "mp4"
     storage_path = f"{APP_NAME}/videos/{movie_id}.{ext}"
     data = await file.read()
+    if len(data) > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=413, detail=f"Dosya çok büyük (max {MAX_UPLOAD_SIZE // (1024*1024*1024)} GB)")
     
     result = put_object(storage_path, data, file.content_type or "video/mp4")
     
@@ -399,21 +473,11 @@ async def match_movie_by_filename(
     current_user: dict = Depends(get_current_user)
 ):
     """Try to match a filename to a movie in the DB by title."""
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
+    _validate_filename(filename)
     
     import re
-    # Remove extension
-    name = re.sub(r'\.(mp4|mkv|avi|mov|webm|m4v)$', '', filename, flags=re.IGNORECASE)
-    # Remove brackets/parens content: [1080p], (2020), etc.
-    name = re.sub(r'\[.*?\]|\(.*?\)', '', name)
-    # Remove year and everything after (e.g., ".1999.BluRay" or " 1999 1080p")
-    name = re.sub(r'[\s\._\-]+(19|20)\d{2}.*$', '', name)
-    # Remove common quality/source suffixes
-    name = re.sub(r'[\s\._\-]+(1080p|720p|480p|2160p|4k|bluray|webrip|hdrip|dvdrip|x264|x265|h264|hevc).*$', '', name, flags=re.IGNORECASE)
-    # Normalize separators
-    name = re.sub(r'[._\-]+', ' ', name).strip()
-    name = re.sub(r'\s+', ' ', name)
+    name = _clean_media_query(filename)
     
     if len(name) < 2:
         return {"matched": False, "query": name}
@@ -435,7 +499,7 @@ async def match_movie_by_filename(
         }
     
     # Strip leading articles: "The X" -> "X", "A X" -> "X", "An X" -> "X"
-    stripped = re.sub(r'^(the|a|an)\s+', '', name, flags=re.IGNORECASE).strip()
+    stripped = _ARTICLE_PREFIX_RE.sub('', name).strip()
     if stripped and stripped.lower() != name.lower():
         exact_stripped = await db.movies.find_one(
             {"title": {"$regex": f"^{re.escape(stripped)}$", "$options": "i"}},
@@ -480,20 +544,17 @@ async def match_episode_by_filename(
     current_user: dict = Depends(get_current_user)
 ):
     """Try to match a filename to a TV episode: series name + season + episode number."""
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
+    _validate_filename(filename)
     
     import re
-    # Remove extension
-    name = re.sub(r'\.(mp4|mkv|avi|mov|webm|m4v)$', '', filename, flags=re.IGNORECASE)
+    name = _MEDIA_EXT_RE.sub('', filename)
     
     # Try to extract season+episode
-    # Patterns: S01E01, s1e01, 1x01, Season 1 Episode 1
     season, episode = None, None
     m = re.search(r'[Ss](\d{1,2})[\s\-\._]*[Ee](\d{1,3})', name)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
-        # Remove S01E01 part from name for series title
         series_query = name[:m.start()].strip()
     else:
         m = re.search(r'(\d{1,2})[xX](\d{1,3})', name)
@@ -511,12 +572,8 @@ async def match_episode_by_filename(
     if season is None or episode is None:
         return {"matched": False, "reason": "Sezon/bölüm bilgisi bulunamadı", "filename": filename}
     
-    # Clean series title
-    series_query = re.sub(r'\[.*?\]|\(.*?\)', '', series_query)
-    series_query = re.sub(r'[\s\._\-]+(19|20)\d{2}.*$', '', series_query)
-    series_query = re.sub(r'[\s\._\-]+(1080p|720p|480p|2160p|4k|bluray|webrip|hdrip|x264|x265|h264|hevc).*$', '', series_query, flags=re.IGNORECASE)
-    series_query = re.sub(r'[._\-]+', ' ', series_query).strip()
-    series_query = re.sub(r'\s+', ' ', series_query)
+    # Clean series title using shared helper
+    series_query = _clean_media_query(series_query + ".mp4")
     
     if len(series_query) < 2:
         return {"matched": False, "reason": "Dizi adı çok kısa", "filename": filename}
@@ -528,7 +585,7 @@ async def match_episode_by_filename(
     )
     
     if not series:
-        stripped = re.sub(r'^(the|a|an)\s+', '', series_query, flags=re.IGNORECASE).strip()
+        stripped = _ARTICLE_PREFIX_RE.sub('', series_query).strip()
         if stripped and stripped.lower() != series_query.lower():
             series = await db.series.find_one(
                 {"title": {"$regex": f"^{re.escape(stripped)}$", "$options": "i"}},
@@ -544,7 +601,13 @@ async def match_episode_by_filename(
             series = candidates[0]
     
     if not series:
-        return {"matched": False, "reason": f"Dizi bulunamadı: '{series_query}'", "filename": filename, "season": season, "episode": episode}
+        return {
+            "matched": False,
+            "reason": f"Dizi bulunamadı: '{series_query}'",
+            "filename": filename,
+            "season_number": season,
+            "episode_number": episode
+        }
     
     # Find the specific episode
     ep = await db.episodes.find_one({
@@ -558,8 +621,8 @@ async def match_episode_by_filename(
             "matched": False,
             "reason": f"'{series['title']}' S{season}E{episode} bölümü bulunamadı",
             "series_title": series["title"],
-            "season": season,
-            "episode": episode
+            "season_number": season,
+            "episode_number": episode
         }
     
     return {
@@ -600,45 +663,16 @@ async def get_movie_trailer(
     if not movie:
         raise HTTPException(status_code=404, detail="Movie not found")
     
-    # Check cache
     if movie.get("trailer_key"):
         return {"trailer_key": movie["trailer_key"], "source": "cache"}
     
-    tmdb_id = movie.get("tmdb_id")
-    if not tmdb_id or not TMDB_API_KEY:
-        return {"trailer_key": None}
-    
-    # Try Turkish first, then English
-    for lang in ["tr-TR", "en-US"]:
-        data = tmdb_request(f"/movie/{tmdb_id}/videos", {"language": lang})
-        if not data:
-            continue
-        
-        results = data.get("results", [])
-        # Priority: official trailer > any trailer > teaser
-        trailer_key = None
-        for v in results:
-            if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
-                trailer_key = v.get("key")
-                break
-        if not trailer_key:
-            for v in results:
-                if v.get("type") == "Trailer" and v.get("site") == "YouTube":
-                    trailer_key = v.get("key")
-                    break
-        if not trailer_key:
-            for v in results:
-                if v.get("type") == "Teaser" and v.get("site") == "YouTube":
-                    trailer_key = v.get("key")
-                    break
-        
-        if trailer_key:
-            # Cache in DB
-            await db.movies.update_one(
-                {"id": movie_id},
-                {"$set": {"trailer_key": trailer_key}}
-            )
-            return {"trailer_key": trailer_key, "source": "tmdb"}
+    trailer_key = _fetch_trailer_key("movie", movie.get("tmdb_id"))
+    if trailer_key:
+        await db.movies.update_one(
+            {"id": movie_id},
+            {"$set": {"trailer_key": trailer_key}}
+        )
+        return {"trailer_key": trailer_key, "source": "tmdb"}
     
     return {"trailer_key": None}
 
@@ -655,38 +689,13 @@ async def get_series_trailer(
     if series.get("trailer_key"):
         return {"trailer_key": series["trailer_key"], "source": "cache"}
     
-    tmdb_id = series.get("tmdb_id")
-    if not tmdb_id or not TMDB_API_KEY:
-        return {"trailer_key": None}
-    
-    for lang in ["tr-TR", "en-US"]:
-        data = tmdb_request(f"/tv/{tmdb_id}/videos", {"language": lang})
-        if not data:
-            continue
-        
-        results = data.get("results", [])
-        trailer_key = None
-        for v in results:
-            if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
-                trailer_key = v.get("key")
-                break
-        if not trailer_key:
-            for v in results:
-                if v.get("type") == "Trailer" and v.get("site") == "YouTube":
-                    trailer_key = v.get("key")
-                    break
-        if not trailer_key:
-            for v in results:
-                if v.get("type") == "Teaser" and v.get("site") == "YouTube":
-                    trailer_key = v.get("key")
-                    break
-        
-        if trailer_key:
-            await db.series.update_one(
-                {"id": series_id},
-                {"$set": {"trailer_key": trailer_key}}
-            )
-            return {"trailer_key": trailer_key, "source": "tmdb"}
+    trailer_key = _fetch_trailer_key("tv", series.get("tmdb_id"))
+    if trailer_key:
+        await db.series.update_one(
+            {"id": series_id},
+            {"$set": {"trailer_key": trailer_key}}
+        )
+        return {"trailer_key": trailer_key, "source": "tmdb"}
     
     return {"trailer_key": None}
 
@@ -961,7 +970,7 @@ TV_GENRE_TR_MAP = {
     10766: "Pembe Dizi", 10767: "Talk Show", 10768: "Savaş & Politika", 37: "Western"
 }
 
-def _translate_genres(genre_ids_or_objects, is_tv=False):
+def _translate_genres(genre_ids_or_objects: list, is_tv: bool = False) -> List[str]:
     """Handle both genre_ids (list of ints) and genres (list of {id, name})"""
     if not genre_ids_or_objects:
         return []
@@ -1021,8 +1030,7 @@ async def tmdb_import(
     pages: int = Query(1, ge=1, le=50, description="Number of pages to import (20 movies per page)"),
     current_user: dict = Depends(get_current_user)
 ):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     if not TMDB_API_KEY:
         raise HTTPException(
@@ -1068,8 +1076,7 @@ async def tmdb_import_by_genre(
     pages: int = Query(1, ge=1, le=50),
     current_user: dict = Depends(get_current_user)
 ):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     if not TMDB_API_KEY:
         raise HTTPException(status_code=400, detail="TMDb API key gerekli")
@@ -1105,8 +1112,7 @@ async def tmdb_import_by_genre(
 
 @api_router.get("/admin/tmdb/status")
 async def tmdb_status(current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     total_movies = await db.movies.count_documents({})
     tmdb_movies = await db.movies.count_documents({"tmdb_id": {"$ne": None}})
@@ -1131,87 +1137,36 @@ async def prefetch_all_trailers(
     current_user: dict = Depends(get_current_user)
 ):
     """Prefetch YouTube trailer keys for all TMDb-backed movies and series without a cached trailer."""
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     if not TMDB_API_KEY:
         raise HTTPException(status_code=400, detail="TMDb API key gerekli")
     
-    # Movies without cached trailer
-    movies = await db.movies.find(
-        {"tmdb_id": {"$ne": None}, "trailer_key": {"$in": [None, ""]}},
-        {"_id": 0, "id": 1, "tmdb_id": 1}
-    ).limit(limit).to_list(limit)
-    
-    movie_found = 0
-    for m in movies:
-        tmdb_id = m["tmdb_id"]
-        trailer_key = None
-        for lang in ["tr-TR", "en-US"]:
-            data = tmdb_request(f"/movie/{tmdb_id}/videos", {"language": lang})
-            if not data:
-                continue
-            for v in data.get("results", []):
-                if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
-                    trailer_key = v.get("key"); break
-            if not trailer_key:
-                for v in data.get("results", []):
-                    if v.get("type") == "Trailer" and v.get("site") == "YouTube":
-                        trailer_key = v.get("key"); break
-            if not trailer_key:
-                for v in data.get("results", []):
-                    if v.get("type") == "Teaser" and v.get("site") == "YouTube":
-                        trailer_key = v.get("key"); break
-            if trailer_key:
-                break
+    async def _prefetch(collection, kind: str) -> tuple:
+        items = await collection.find(
+            {"tmdb_id": {"$ne": None}, "trailer_key": {"$in": [None, ""]}},
+            {"_id": 0, "id": 1, "tmdb_id": 1}
+        ).limit(limit).to_list(limit)
         
-        if trailer_key:
-            await db.movies.update_one(
-                {"id": m["id"]},
-                {"$set": {"trailer_key": trailer_key}}
-            )
-            movie_found += 1
+        found = 0
+        for item in items:
+            key = _fetch_trailer_key(kind, item["tmdb_id"])
+            if key:
+                await collection.update_one(
+                    {"id": item["id"]},
+                    {"$set": {"trailer_key": key}}
+                )
+                found += 1
+        return len(items), found
     
-    # Series without cached trailer
-    series_list = await db.series.find(
-        {"tmdb_id": {"$ne": None}, "trailer_key": {"$in": [None, ""]}},
-        {"_id": 0, "id": 1, "tmdb_id": 1}
-    ).limit(limit).to_list(limit)
-    
-    series_found = 0
-    for s in series_list:
-        tmdb_id = s["tmdb_id"]
-        trailer_key = None
-        for lang in ["tr-TR", "en-US"]:
-            data = tmdb_request(f"/tv/{tmdb_id}/videos", {"language": lang})
-            if not data:
-                continue
-            for v in data.get("results", []):
-                if v.get("type") == "Trailer" and v.get("site") == "YouTube" and v.get("official"):
-                    trailer_key = v.get("key"); break
-            if not trailer_key:
-                for v in data.get("results", []):
-                    if v.get("type") == "Trailer" and v.get("site") == "YouTube":
-                        trailer_key = v.get("key"); break
-            if not trailer_key:
-                for v in data.get("results", []):
-                    if v.get("type") == "Teaser" and v.get("site") == "YouTube":
-                        trailer_key = v.get("key"); break
-            if trailer_key:
-                break
-        
-        if trailer_key:
-            await db.series.update_one(
-                {"id": s["id"]},
-                {"$set": {"trailer_key": trailer_key}}
-            )
-            series_found += 1
+    movies_processed, movies_found = await _prefetch(db.movies, "movie")
+    series_processed, series_found = await _prefetch(db.series, "tv")
     
     return {
         "message": "Fragmanlar önden yüklendi",
-        "movies_processed": len(movies),
-        "movies_trailer_found": movie_found,
-        "series_processed": len(series_list),
+        "movies_processed": movies_processed,
+        "movies_trailer_found": movies_found,
+        "series_processed": series_processed,
         "series_trailer_found": series_found
     }
 
@@ -1260,8 +1215,7 @@ async def get_series_episodes(series_id: str, current_user: dict = Depends(get_c
 
 @api_router.post("/series", response_model=SeriesResponse)
 async def create_series(series_data: SeriesCreate, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     series_id = str(uuid.uuid4())
     series_doc = {
@@ -1276,8 +1230,7 @@ async def create_series(series_data: SeriesCreate, current_user: dict = Depends(
 
 @api_router.post("/episodes", response_model=EpisodeResponse)
 async def create_episode(episode_data: EpisodeCreate, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     series = await db.series.find_one({"id": episode_data.series_id}, {"_id": 0})
     if not series:
@@ -1300,16 +1253,17 @@ async def upload_episode_video(
     file: UploadFile = File(...),
     current_user: dict = Depends(get_current_user)
 ):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     episode = await db.episodes.find_one({"id": episode_id}, {"_id": 0})
     if not episode:
         raise HTTPException(status_code=404, detail="Episode not found")
     
-    ext = file.filename.split(".")[-1] if "." in file.filename else "mp4"
+    ext = file.filename.split(".")[-1] if file.filename and "." in file.filename else "mp4"
     storage_path = f"{APP_NAME}/episodes/{episode_id}.{ext}"
     data = await file.read()
+    if len(data) > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=413, detail=f"Dosya çok büyük (max {MAX_UPLOAD_SIZE // (1024*1024*1024)} GB)")
     
     result = put_object(storage_path, data, file.content_type or "video/mp4")
     
@@ -1445,8 +1399,7 @@ async def tmdb_import_tv(
     fetch_episodes: bool = Query(True, description="Also fetch season/episode details"),
     current_user: dict = Depends(get_current_user)
 ):
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     if not TMDB_API_KEY:
         raise HTTPException(status_code=400, detail="TMDb API key gerekli")
@@ -1489,8 +1442,7 @@ async def cleanup_low_rated(
     current_user: dict = Depends(get_current_user)
 ):
     """Delete movies/series below quality threshold. Manual movies (no tmdb_id) are kept."""
-    if current_user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_admin(current_user)
     
     # Delete low-rated movies (only TMDb ones, keep manual entries)
     movies_before = await db.movies.count_documents({})

@@ -1,0 +1,36 @@
+{
+  "summary": "Regression testing after refactor + security fix commit (iteration 9). Verified NO existing feature broken. Created /app/backend/tests/test_regression_refactor.py with 25 tests covering auth, admin gating via _require_admin, filename validation (MAX_FILENAME_LEN=300), movie/episode match with _clean_media_query, trailer endpoints with _fetch_trailer_key (cache vs tmdb source), prefetch idempotency, home rows shape, favorites, watch-history. Result: 25/25 PASS. Key validations: (1) JWT_SECRET required from .env — login (admin/user) + register succeed (login returns {token, user}, register also ok). (2) _require_admin gating: /api/admin/movies/match and /api/admin/episodes/match return 401/403 unauth, 403 for regular user, 200 for admin. (3) _validate_filename: 301-char filename returns 400 on both movie & episode match; 300-char boundary passes (200). (4) Movie match: 'The.Dark.Knight.2008.1080p.mp4' cleaned query contains 'dark knight' with year+quality tokens stripped. 'Matrix.mp4' returns query field. (5) Episode match: 'Breaking Bad S01E01.mp4' -> matched=true, season_number=1, episode_number=1, series_title=Breaking Bad. UNMATCHED branch KEY-RENAME confirmed: 'NonExistentXYZShow S05E10.mp4' returns matched=false with season_number=5/episode_number=10 (NOT the old season/episode keys) — the bug from iteration_8 code review is FIXED. (6) Trailer helper _fetch_trailer_key: /api/movies/{id}/trailer + /api/series/{id}/trailer both 200; second call returns source='cache' when trailer_key present. (7) Prefetch endpoint /api/admin/tmdb/prefetch-trailers: 403 for non-admin, 200 for admin, idempotent (2 back-to-back calls both 200). (8) /api/home/rows returns trending/popular/popular_series/genre_rows/continue_watching. (9) /api/favorites, /api/watch-history authenticated GETs return 200 arrays. FRONTEND SMOKE (Playwright, admin login): Login redirects to '/', 'Giriş başarılı!' toast shown, 172 row elements + 148 posters rendered, 'TREND FİLMLER' row visible. /admin loads with TmdbImportPanel (Toplam film: 226, TMDb film: 213, Toplam dizi: 24, Toplam bölüm: 2016), BulkUploader, and [data-testid=episode-bulk-uploader] all present. MovieDetailPage: hero 'Detaylar' navigates to /movie/{id}; 'İzle' button opens fragman modal with iframe src=https://www.youtube.com/embed/{key}?autoplay=1&rel=0. SeriesDetailPage: /series list loads (24 cards); The Rookie series page renders with title/year/season count/description/Favorilere Ekle button (this specific series has 0 episodes uploaded so shows 'Bu dizi için henüz bölüm eklenmemiş' — expected). Home hover-preview iframe was validated in iteration_8 and code unchanged.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_regression_refactor.py",
+    "/app/test_reports/pytest/regression_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1517 lines — still monolithic. Consider splitting into routers/ (auth.py, movies.py, series.py, admin_tmdb.py, admin_upload.py) and services/ (tmdb_client.py, storage.py). The helpers _clean_media_query/_fetch_trailer_key/_validate_filename/_require_admin (lines 137-190) are a good first step but the file will keep growing.",
+    "MAX_UPLOAD_SIZE=10GB is enforced only via len(data) after fully reading the request body (server.py line 457 and 1265). This means the process still buffers up to 10GB in memory BEFORE rejecting oversized uploads — a memory-exhaustion vector. Prefer streaming with a running size counter, or use FastAPI's UploadFile.read(chunk) loop and abort at MAX_UPLOAD_SIZE, or enforce via reverse proxy (nginx client_max_body_size).",
+    "_validate_filename only checks length; it does NOT sanitize path-traversal characters (../, absolute paths, null bytes). If filename is ever used in a filesystem path (e.g., S3 key or local disk), add a check for os.sep, '..', and control chars.",
+    "JWT_SECRET requirement now hard-fails at import time (KeyError). Good for prod but a bare KeyError traceback is unfriendly — wrap in try/except and raise a clearer RuntimeError with 'Set JWT_SECRET in backend/.env'.",
+    "Movie/episode match fallback still picks the first Mongo hit without ranking when multiple partial matches exist (unchanged from iteration_8 review). Refactor did not fix this ranking bug.",
+    "_fetch_trailer_key doesn't distinguish between 'no trailer exists on TMDb' and 'TMDb API error'. Consider returning a tuple (key, error) or logging TMDb failures so cache doesn't poison-cache empty results on transient errors.",
+    "requirements.txt still not pinned strictly (per iteration_2 review); refactor didn't touch this."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_regression_refactor.py"
+  ],
+  "success_rate": {"backend": "100% (25/25)", "frontend": "100% (smoke)"},
+  "test_credentials": {"admin": "admin@erdenflix.com / admin123", "user": "test@test.com / test123"},
+  "seed_data_creation": "None. test_register_and_login creates a throwaway user (test_reg_<timestamp>@example.com) each run — no cleanup, but low volume and unique emails so no DB conflict.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Refactor helpers live in server.py L137-190: _clean_media_query, _extract_trailer_key, _fetch_trailer_key, _validate_filename, _require_admin. Constants: MAX_UPLOAD_SIZE=10GB, MAX_FILENAME_LEN=300. Login response shape: {token, user:{id,name,email,role,...}} — NOTE key is 'token' not 'access_token'. Home rows, movies list, series list ALL require Bearer auth (return 403 without). Movie match returns key 'query'; episode match unmatched branch now returns 'season_number'/'episode_number' (fixed from iter_8). YouTube 'Video unavailable' inside fragman modal is a YT-side issue for that specific cached trailer_key (qIjOCYltUqA on movie 13531b75), not an app bug — the iframe integration itself works. The Rookie series (18bc8f3a) has 0 episodes so its detail page shows the empty state — not a bug. All test_reports/pytest/*.xml JUnit reports still present from prior iterations.",
+  "rca of the issue": "N/A — regression pass. No bugs found. Iteration_8 code-review comments (a) season/episode key rename and (b) shared _clean_media_query helper have both been ADDRESSED in this commit."
+}
